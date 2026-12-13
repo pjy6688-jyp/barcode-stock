@@ -16,6 +16,8 @@ openpyxl>=3.1.0
 
 import io
 import json
+import re
+import time
 import urllib.request
 from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor
@@ -217,23 +219,86 @@ KRX_UNIVERSE = [
 KNOWN_SECTOR_MAP = {code: sector for code, _, _, sector in KRX_UNIVERSE}
 
 
-def _fetch_naver_top_market(market: str, limit: int = 200) -> list[tuple[str, str, str, str, float]]:
-    """네이버 증권 시가총액 순위 API에서 해외 서버 차단 없이 보통주 상위 종목을 수집합니다."""
+def _fetch_naver_sise_market_sum(market: str, limit: int = 200) -> list[tuple[str, str, str, str, float]]:
+    """네이버 금융 시가총액 순위 페이지(PC)에서 코스피/코스닥 보통주 상위 종목을 안정적으로 수집합니다."""
+    sosok = 0 if market == "KOSPI" else 1
     items = []
     seen = set()
+
     for page in range(1, 9):
         if len(items) >= limit:
             break
-        url = f"https://m.stock.naver.com/api/stocks/marketValue/{market}?page={page}&pageSize=100"
+        url = f"https://finance.naver.com/sise/sise_market_sum.naver?sosok={sosok}&page={page}"
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+                "Referer": "https://finance.naver.com/",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                html = resp.read().decode("cp949", errors="ignore")
+        except Exception:
+            break
+
+        tr_blocks = re.findall(r"<tr[^>]*>(.*?)</tr>", html, flags=re.S)
+        found_on_page = 0
+        for tr in tr_blocks:
+            m = re.search(r'href="/item/main\.naver\?code=(\d{6})"[^>]*>([^<]+)</a>', tr)
+            if not m:
+                continue
+            code = m.group(1).strip()
+            name = m.group(2).strip()
+            found_on_page += 1
+
+            if code in seen or not name:
+                continue
+            # 보통주만 선별 (우선주·스팩·리츠·ETF 제외)
+            if not code.endswith("0"):
+                continue
+            if any(kw in name.upper() for kw in ("스팩", "SPAC", "리츠", "KODEX", "TIGER", "KBSTAR", "ACE ", "SOL ", "RISE ", "PLUS ", "HANARO", "ETN")):
+                continue
+
+            marcap_tril = 0.0
+            nums = re.findall(r'<td[^>]*class="number"[^>]*>(.*?)</td>', tr, flags=re.S)
+            if len(nums) >= 5:
+                mv_txt = re.sub(r"<[^>]+>", "", nums[4]).replace(",", "").strip()
+                try:
+                    marcap_tril = round(float(mv_txt) / 10000.0, 2)  # 억원 -> 조원
+                except Exception:
+                    marcap_tril = 0.0
+
+            sector = KNOWN_SECTOR_MAP.get(code, market)
+            items.append((code, name, market, sector, marcap_tril))
+            seen.add(code)
+            if len(items) >= limit:
+                break
+
+        if found_on_page == 0:
+            break
+
+    return items
+
+
+def _fetch_naver_top_market(market: str, limit: int = 200) -> list[tuple[str, str, str, str, float]]:
+    """네이버 증권 모바일 시가총액 순위 API(보조 수집원)에서 보통주 상위 종목을 수집합니다."""
+    items = []
+    seen = set()
+    for page in range(1, 10):
+        if len(items) >= limit:
+            break
+        url = f"https://m.stock.naver.com/api/stocks/marketValue/{market}?page={page}&pageSize=50"
         req = urllib.request.Request(
             url,
             headers={
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                "Accept": "application/json, text/plain, */*",
                 "Referer": "https://m.stock.naver.com/",
             },
         )
         try:
-            with urllib.request.urlopen(req, timeout=5) as resp:
+            with urllib.request.urlopen(req, timeout=6) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
         except Exception:
             break
@@ -248,7 +313,6 @@ def _fetch_naver_top_market(market: str, limit: int = 200) -> list[tuple[str, st
             end_type = str(s.get("stockEndType", "stock")).lower()
             if not code or code in seen or not name:
                 continue
-            # 보통주만 선별 (ETF/ETN/우선주/스팩 제외)
             if end_type not in ("stock", ""):
                 continue
             if not (len(code) == 6 and code.isdigit() and code.endswith("0")):
@@ -258,7 +322,7 @@ def _fetch_naver_top_market(market: str, limit: int = 200) -> list[tuple[str, st
 
             mv_raw = str(s.get("marketValue", "0")).replace(",", "").strip()
             try:
-                marcap_tril = round(float(mv_raw) / 10000.0, 2)  # 억원 -> 조원
+                marcap_tril = round(float(mv_raw) / 10000.0, 2)
             except Exception:
                 marcap_tril = 0.0
 
@@ -272,17 +336,25 @@ def _fetch_naver_top_market(market: str, limit: int = 200) -> list[tuple[str, st
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def get_top400_krx_universe() -> list[tuple[str, str, str, str, float]]:
+def get_top400_krx_universe() -> tuple[list[tuple[str, str, str, str, float]], str]:
     """코스피 시총 상위 200종목 + 코스닥 시총 상위 200종목(총 400종목)을 추출합니다."""
-    # 1순위: 네이버 증권 시가총액 API (Streamlit Cloud 해외 서버에서도 차단 없이 안정 작동)
+    # 1순위: 네이버 금융 PC 시가총액 순위 페이지 (해외 서버 차단 없이 가장 안정적)
+    kospi_pc = _fetch_naver_sise_market_sum("KOSPI", 200)
+    kosdaq_pc = _fetch_naver_sise_market_sum("KOSDAQ", 200)
+    combined_pc = kospi_pc + kosdaq_pc
+    if len(combined_pc) >= 150:
+        combined_pc.sort(key=lambda x: x[4], reverse=True)
+        return combined_pc, "네이버 시총 순위"
+
+    # 2순위: 네이버 증권 모바일 시가총액 API
     kospi_naver = _fetch_naver_top_market("KOSPI", 200)
     kosdaq_naver = _fetch_naver_top_market("KOSDAQ", 200)
     combined_naver = kospi_naver + kosdaq_naver
-    if len(combined_naver) >= 100:
+    if len(combined_naver) >= 150:
         combined_naver.sort(key=lambda x: x[4], reverse=True)
-        return combined_naver
+        return combined_naver, "네이버 모바일 API"
 
-    # 2순위: FinanceDataReader KRX 전체 목록 (로컬 PC 등 KRX 직접 접근 가능 환경)
+    # 3순위: FinanceDataReader KRX 전체 목록 (로컬 PC 등 KRX 직접 접근 가능 환경)
     try:
         listing = fdr.StockListing("KRX")
         if listing is None or listing.empty:
@@ -330,11 +402,11 @@ def get_top400_krx_universe() -> list[tuple[str, str, str, str, float]]:
             out.append((code, name, market, sector, marcap_tril))
 
         if len(out) >= 50:
-            return out
+            return out, "KRX 전체 목록"
     except Exception:
         pass
 
-    return [(c, n, m, s, 0.0) for c, n, m, s in KRX_UNIVERSE]
+    return [(c, n, m, s, 0.0) for c, n, m, s in KRX_UNIVERSE], "기본 40종목(대체)"
 
 
 # -----------------------------------------------------------------------------
@@ -513,33 +585,38 @@ def load_futures_data() -> dict:
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def load_krx_universe_data() -> tuple[dict, pd.DataFrame, pd.Series]:
+def load_krx_universe_data() -> tuple[dict, pd.DataFrame, pd.Series, str]:
     """코스피 200 + 코스닥 200(총 400종목)의 실제 일봉 데이터를 병렬 수집하고 지표 및 50SMA 브레드스를 계산합니다."""
-    universe_items = get_top400_krx_universe()
+    universe_items, source_label = get_top400_krx_universe()
     start = (datetime.now() - timedelta(days=460)).strftime("%Y-%m-%d")
 
     def fetch_one(item):
         code, name, market, sector, marcap_tril = item
-        try:
-            df = fdr.DataReader(code, start)
-            if df is None or len(df) < 60:
-                return None
-            df = df[["Open", "High", "Low", "Close", "Volume"]].dropna()
-            df["EMA10"] = df["Close"].ewm(span=10, adjust=False).mean()
-            df["EMA20"] = df["Close"].ewm(span=20, adjust=False).mean()
-            df["SMA50"] = df["Close"].rolling(50).mean()
-            df["SMA150"] = df["Close"].rolling(150).mean()
-            df["SMA200"] = df["Close"].rolling(200).mean()
-            df["Above50"] = (df["Close"] > df["SMA50"]).astype(float)
-            return code, name, market, sector, marcap_tril, df
-        except Exception:
-            return None
+        for attempt in range(2):
+            try:
+                df = fdr.DataReader(code, start)
+                if df is None or len(df) < 60:
+                    return None
+                df = df[["Open", "High", "Low", "Close", "Volume"]].dropna()
+                df["EMA10"] = df["Close"].ewm(span=10, adjust=False).mean()
+                df["EMA20"] = df["Close"].ewm(span=20, adjust=False).mean()
+                df["SMA50"] = df["Close"].rolling(50).mean()
+                df["SMA150"] = df["Close"].rolling(150).mean()
+                df["SMA200"] = df["Close"].rolling(200).mean()
+                df["Above50"] = (df["Close"] > df["SMA50"]).astype(float)
+                return code, name, market, sector, marcap_tril, df
+            except Exception:
+                if attempt == 0:
+                    time.sleep(0.25)
+                else:
+                    return None
 
     hist_map = {}
     rows = []
     above50_list = []
 
-    with ThreadPoolExecutor(max_workers=24) as ex:
+    # 네이버 차트 서버 속도 제한 방지를 위해 안정적인 12스레드 병렬 수집 적용
+    with ThreadPoolExecutor(max_workers=12) as ex:
         results = list(ex.map(fetch_one, universe_items))
 
     for res in results:
@@ -618,7 +695,7 @@ def load_krx_universe_data() -> tuple[dict, pd.DataFrame, pd.Series]:
     else:
         breadth_pct = pd.Series(dtype=float)
 
-    return hist_map, summary_df, breadth_pct
+    return hist_map, summary_df, breadth_pct, source_label
 
 
 # -----------------------------------------------------------------------------
@@ -939,7 +1016,7 @@ def get_admin_password() -> str:
 with st.spinner("KRX 실제 지수·선물 및 코스피 200 + 코스닥 200(총 400종목) 데이터를 불러오는 중입니다... (최초 1회 약 25~40초 소요)"):
     idx_data = load_index_data()
     fut_data = load_futures_data()
-    hist_map, universe_df, breadth_pct = load_krx_universe_data()
+    hist_map, universe_df, breadth_pct, universe_source = load_krx_universe_data()
 
 kospi_df = idx_data.get("KOSPI", pd.DataFrame())
 kosdaq_df = idx_data.get("KOSDAQ", pd.DataFrame())
@@ -951,9 +1028,19 @@ n_kosdaq = int((universe_df["시장"] == "KOSDAQ").sum()) if not universe_df.emp
 st.markdown(
     f'<div class="main-title">바코드 지그미니!! '
     f'<a class="blog-link" href="{BLOG_URL}" target="_blank" rel="noopener noreferrer">{BLOG_LABEL} ↗</a>'
-    f'<span class="sub-meta">데이터 {latest_date} KRX 실제 기준 · 분석 대상 {len(universe_df)}종목 (코스피 {n_kospi} / 코스닥 {n_kosdaq})</span></div>',
+    f'<span class="sub-meta">데이터 {latest_date} KRX 실제 기준 · {universe_source} · 분석 대상 {len(universe_df)}종목 (코스피 {n_kospi} / 코스닥 {n_kosdaq})</span></div>',
     unsafe_allow_html=True,
 )
+
+# 만약 일시적 네트워크 오류로 400종목이 다 로드되지 않았을 경우 즉시 재시도 안내 표시
+if len(universe_df) < 150:
+    warn_c1, warn_c2 = st.columns([4, 1])
+    with warn_c1:
+        st.warning(f"현재 {len(universe_df)}종목만 로드되었습니다 ({universe_source}). 오른쪽 버튼을 눌러 코스피 200 + 코스닥 200(400종목)을 다시 불러오세요.")
+    with warn_c2:
+        if st.button("🔄 400종목 다시 받기", type="primary", use_container_width=True):
+            st.cache_data.clear()
+            st.rerun()
 
 # 상단 버튼형 탭 메뉴 + 우측 🔒 관리자 잠금 버튼
 if "view" not in st.session_state:
