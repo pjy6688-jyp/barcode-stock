@@ -1251,13 +1251,40 @@ elif st.session_state["view"] == "스크리너":
             hide_index=True,
         )
 
-        pick_name = st.selectbox("차트 상세 보기 종목 선택", scored["종목명"].tolist())
-        pick_code = scored.loc[scored["종목명"] == pick_name, "코드"].iloc[0]
-        if pick_code in hist_map:
-            st.plotly_chart(
-                build_stock_candle_chart(hist_map[pick_code], f"{pick_name} ({pick_code}) 일봉 & 이동평균선", 120),
-                use_container_width=True,
-            )
+        # 1개 상세 보기 / 상위 6개 / 상위 12개 멀티 차트 선택
+        chart_view_mode = st.radio(
+            "차트 보기 방식",
+            ["1개 상세 보기", "상위 6개 모아보기", "상위 12개 모아보기"],
+            horizontal=True,
+            key="scr_chart_view_mode",
+        )
+
+        if chart_view_mode == "1개 상세 보기":
+            pick_name = st.selectbox("차트 상세 보기 종목 선택", scored["종목명"].tolist())
+            pick_code = scored.loc[scored["종목명"] == pick_name, "코드"].iloc[0]
+            if pick_code in hist_map:
+                st.plotly_chart(
+                    build_stock_candle_chart(hist_map[pick_code], f"{pick_name} ({pick_code}) 일봉 & 이동평균선", 120),
+                    use_container_width=True,
+                )
+        else:
+            multi_n = 6 if chart_view_mode == "상위 6개 모아보기" else 12
+            top_scored = scored.head(multi_n)
+            st.caption(f"조건 충족 상위 **{len(top_scored)}종목** 일봉 차트 (매칭률 · RS 순)")
+            m_cols = st.columns(2)
+            for idx_m, (_, r) in enumerate(top_scored.iterrows()):
+                code = r["코드"]
+                if code not in hist_map:
+                    continue
+                m_title = (
+                    f"{r['종목명']} ({code}) · {r['현재가']:,}원 ({r['등락률(%)']:+.2f}%) "
+                    f"· 매칭 {r['매칭률(%)']}% · RS {r['RS']}"
+                )
+                with m_cols[idx_m % 2]:
+                    st.plotly_chart(
+                        build_stock_candle_chart(hist_map[code], m_title, 120),
+                        use_container_width=True,
+                    )
 
 # -----------------------------------------------------------------------------
 # VIEW 3: 차트북 (상위 주도주 2열 멀티 차트)
