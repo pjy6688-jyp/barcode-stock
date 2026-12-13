@@ -217,16 +217,81 @@ KRX_UNIVERSE = [
 KNOWN_SECTOR_MAP = {code: sector for code, _, _, sector in KRX_UNIVERSE}
 
 
-@st.cache_data(ttl=86400, show_spinner=False)
+def _fetch_naver_top_market(market: str, limit: int = 200) -> list[tuple[str, str, str, str, float]]:
+    """네이버 증권 시가총액 순위 API에서 해외 서버 차단 없이 보통주 상위 종목을 수집합니다."""
+    items = []
+    seen = set()
+    for page in range(1, 9):
+        if len(items) >= limit:
+            break
+        url = f"https://m.stock.naver.com/api/stocks/marketValue/{market}?page={page}&pageSize=100"
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                "Referer": "https://m.stock.naver.com/",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except Exception:
+            break
+
+        stocks = data.get("stocks") or []
+        if not stocks:
+            break
+
+        for s in stocks:
+            code = str(s.get("itemCode", "")).strip().zfill(6)
+            name = str(s.get("stockName", "")).strip()
+            end_type = str(s.get("stockEndType", "stock")).lower()
+            if not code or code in seen or not name:
+                continue
+            # 보통주만 선별 (ETF/ETN/우선주/스팩 제외)
+            if end_type not in ("stock", ""):
+                continue
+            if not (len(code) == 6 and code.isdigit() and code.endswith("0")):
+                continue
+            if "스팩" in name or "SPAC" in name.upper() or "리츠" in name:
+                continue
+
+            mv_raw = str(s.get("marketValue", "0")).replace(",", "").strip()
+            try:
+                marcap_tril = round(float(mv_raw) / 10000.0, 2)  # 억원 -> 조원
+            except Exception:
+                marcap_tril = 0.0
+
+            sector = KNOWN_SECTOR_MAP.get(code, market)
+            items.append((code, name, market, sector, marcap_tril))
+            seen.add(code)
+            if len(items) >= limit:
+                break
+
+    return items
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
 def get_top400_krx_universe() -> list[tuple[str, str, str, str, float]]:
-    """KRX 전체 상장 목록에서 코스피 시총 상위 200종목 + 코스닥 시총 상위 200종목(총 400종목)을 추출합니다."""
+    """코스피 시총 상위 200종목 + 코스닥 시총 상위 200종목(총 400종목)을 추출합니다."""
+    # 1순위: 네이버 증권 시가총액 API (Streamlit Cloud 해외 서버에서도 차단 없이 안정 작동)
+    kospi_naver = _fetch_naver_top_market("KOSPI", 200)
+    kosdaq_naver = _fetch_naver_top_market("KOSDAQ", 200)
+    combined_naver = kospi_naver + kosdaq_naver
+    if len(combined_naver) >= 100:
+        combined_naver.sort(key=lambda x: x[4], reverse=True)
+        return combined_naver
+
+    # 2순위: FinanceDataReader KRX 전체 목록 (로컬 PC 등 KRX 직접 접근 가능 환경)
     try:
         listing = fdr.StockListing("KRX")
         if listing is None or listing.empty:
             raise ValueError("Empty KRX listing")
 
         code_col = "Code" if "Code" in listing.columns else "Symbol"
-        listing = listing[listing["Market"].isin(["KOSPI", "KOSDAQ"])].copy()
+        listing = listing.copy()
+        listing["Market"] = listing["Market"].replace({"KOSDAQ GLOBAL": "KOSDAQ"})
+        listing = listing[listing["Market"].isin(["KOSPI", "KOSDAQ"])]
         listing[code_col] = listing[code_col].astype(str).str.zfill(6)
         listing["Name"] = listing["Name"].astype(str)
         listing["Marcap"] = pd.to_numeric(listing.get("Marcap", 0), errors="coerce").fillna(0.0)
@@ -879,12 +944,14 @@ with st.spinner("KRX 실제 지수·선물 및 코스피 200 + 코스닥 200(총
 kospi_df = idx_data.get("KOSPI", pd.DataFrame())
 kosdaq_df = idx_data.get("KOSDAQ", pd.DataFrame())
 latest_date = kospi_df.index[-1].strftime("%Y-%m-%d") if not kospi_df.empty else datetime.now().strftime("%Y-%m-%d")
+n_kospi = int((universe_df["시장"] == "KOSPI").sum()) if not universe_df.empty else 0
+n_kosdaq = int((universe_df["시장"] == "KOSDAQ").sum()) if not universe_df.empty else 0
 
-# 상단 헤더 (제목 + 개인 블로그 링크 + 데이터 기준일)
+# 상단 헤더 (제목 + 개인 블로그 링크 + 데이터 기준일 및 실제 로드 종목 수)
 st.markdown(
     f'<div class="main-title">바코드 지그미니!! '
     f'<a class="blog-link" href="{BLOG_URL}" target="_blank" rel="noopener noreferrer">{BLOG_LABEL} ↗</a>'
-    f'<span class="sub-meta">데이터 {latest_date} KRX 실제 기준</span></div>',
+    f'<span class="sub-meta">데이터 {latest_date} KRX 실제 기준 · 분석 대상 {len(universe_df)}종목 (코스피 {n_kospi} / 코스닥 {n_kosdaq})</span></div>',
     unsafe_allow_html=True,
 )
 
@@ -1109,17 +1176,29 @@ elif st.session_state["view"] == "스크리너":
 # VIEW 3: 차트북 (상위 주도주 2열 멀티 차트)
 # -----------------------------------------------------------------------------
 elif st.session_state["view"] == "차트북":
-    st.markdown("#### 📖 RS 상위 주도주 차트북")
-    c_opt1, c_opt2 = st.columns([1.2, 3])
+    st.markdown(
+        f"#### 📖 주도주 차트북 <span style='font-size:0.88rem; color:#6b7280; font-weight:500;'>전체 {len(universe_df)}종목 대상 (코스피 {n_kospi} · 코스닥 {n_kosdaq})</span>",
+        unsafe_allow_html=True,
+    )
+    c_opt1, c_opt2, c_opt3 = st.columns([1.1, 1.5, 2.0])
     with c_opt1:
         top_n = st.selectbox("표시 종목 수", [6, 10, 16, 24], index=0)
     with c_opt2:
+        sort_by = st.selectbox("정렬 기준", ["RS 강도순", "당일 등락률순", "시가총액순", "20일 거래대금순"], index=0)
+    with c_opt3:
         mkt_filter = st.radio("시장 필터", ["전체", "KOSPI", "KOSDAQ"], horizontal=True)
 
     cb_df = universe_df.copy()
     if mkt_filter != "전체":
         cb_df = cb_df[cb_df["시장"] == mkt_filter]
-    cb_df = cb_df.sort_values(by="RS", ascending=False).head(top_n)
+
+    sort_col_map = {
+        "RS 강도순": "RS",
+        "당일 등락률순": "등락률(%)",
+        "시가총액순": "시총(조)",
+        "20일 거래대금순": "20일거래대금(억)",
+    }
+    cb_df = cb_df.sort_values(by=sort_col_map[sort_by], ascending=False).head(top_n)
 
     cols = st.columns(2)
     for i, (_, r) in enumerate(cb_df.iterrows()):
@@ -1134,44 +1213,10 @@ elif st.session_state["view"] == "차트북":
 # VIEW 4: 차트모양 검색기 (실제 KRX 일봉 데이터 기반 패턴 매칭)
 # -----------------------------------------------------------------------------
 elif st.session_state["view"] == "차트모양 검색기":
-    st.markdown(f"#### 🎨 차트모양 KRX 실시간 종목 검색기 <span style='font-size:0.88rem; color:#6b7280; font-weight:500;'>기준일 {latest_date} · 실제 일봉</span>", unsafe_allow_html=True)
-
-    left_col, right_col = st.columns([1.35, 1.0], gap="large")
-
-    with right_col:
-        preset_name = st.selectbox("시작 모양 (프리셋 선택 후 아래 8개 구간을 직접 조정하세요)", list(SHAPE_PRESETS.keys()), index=0)
-        period = st.slider("비교 기간 (거래일)", 20, 180, 60, step=5)
-        vol_weight = st.slider("거래대금 패턴 무게 (0이면 가격 모양만 비교)", 0.0, 1.0, 0.30, step=0.05)
-        min_volat = st.slider("기간 내 최소 변동폭 (%)", 0, 80, 10, step=5)
-        mkt_opt = st.selectbox("시장", ["전체", "KOSPI", "KOSDAQ"])
-        do_hist = st.toggle("과거 구간도 검색 (+20/+60거래일 이후 수익률 분석)", value=True)
-
-    if st.session_state.get("sh_last_preset") != preset_name:
-        st.session_state["sh_last_preset"] = preset_name
-        st.session_state["sh_pts"] = list(SHAPE_PRESETS[preset_name])
-
-    pts = st.session_state["sh_pts"]
-
-    with left_col:
-        st.caption("구간별 가격 높낮이 조정 (1: 과거 시작 ~ 8: 오늘 마감)")
-        sl_cols = st.columns(8)
-        new_pts = []
-        for idx_p, c_sl in enumerate(sl_cols):
-            val = c_sl.slider(f"{idx_p+1}", 0.05, 0.95, float(pts[idx_p]), step=0.05, key=f"sh_pt_{preset_name}_{idx_p}")
-            new_pts.append(val)
-        st.session_state["sh_pts"] = new_pts
-
-        preview_y = interpolate_pattern(new_pts, period)
-        p_fig = go.Figure()
-        p_fig.add_trace(
-            go.Scatter(
-                x=list(range(1, period + 1)),
-                y=preview_y,
-                mode="lines",
-                line=dict(color="#e11d48", width=3),
-                fill="tozeroy",
-                fillcolor="rgba(225, 29, 72, 0.08)",
-            )
+    st.markdown(
+        f"#### 🎨 차트모양 KRX 실시간 종목 검색기 <span style='font-size:0.88rem; color:#6b7280; font-weight:500;'>기준일 {latest_date} · 분석 대상 {len(universe_df)}종목 (코스피 {n_kospi} / 코스닥 {n_kosdaq})</span>",
+        unsafe_allow_html=True,
+    )
         )
         p_fig.update_layout(
             height=210,
@@ -1237,7 +1282,8 @@ elif st.session_state["view"] == "차트모양 검색기":
                 hist_hits.append(best_h)
 
     today_hits.sort(key=lambda x: x["score"], reverse=True)
-    st.markdown(f"##### 오늘({latest_date}) 비슷한 KRX 종목 (상위 6개)")
+    target_pool_cnt = len(universe_df) if mkt_opt == "전체" else (n_kospi if mkt_opt == "KOSPI" else n_kosdaq)
+    st.markdown(f"##### 오늘({latest_date}) 비슷한 KRX 종목 (검색 대상 {target_pool_cnt}종목 중 조건 충족 {len(today_hits)}종목 · 상위 6개)")
     if not today_hits:
         st.info("조건에 맞는 종목이 없습니다. 최소 변동폭 조건을 낮춰보세요.")
     else:
