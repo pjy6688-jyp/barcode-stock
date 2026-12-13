@@ -1217,6 +1217,44 @@ elif st.session_state["view"] == "차트모양 검색기":
         f"#### 🎨 차트모양 KRX 실시간 종목 검색기 <span style='font-size:0.88rem; color:#6b7280; font-weight:500;'>기준일 {latest_date} · 분석 대상 {len(universe_df)}종목 (코스피 {n_kospi} / 코스닥 {n_kosdaq})</span>",
         unsafe_allow_html=True,
     )
+
+    left_sh, right_sh = st.columns([1.25, 1.0])
+    with right_sh:
+        preset_name = st.selectbox("시작 모양 (예시 패턴 선택)", list(SHAPE_PRESETS.keys()), index=0)
+        period = st.slider("기간 (거래일) — 선택한 모양이 며칠짜리인지", 20, 180, 60, step=5)
+        vol_weight = st.slider("거래대금 무게 (0이면 가격 모양만 비교)", 0.0, 1.0, 0.35, step=0.05)
+        min_volat = st.slider("기간 안 최소 변동폭 (%)", 0, 60, 10, step=5)
+        mkt_opt = st.selectbox("시장 필터", ["전체", "KOSPI", "KOSDAQ"], index=0)
+        do_hist = st.checkbox("과거 전체도 검색 (이후 +20/+60거래일 수익률 분석)", value=True)
+
+    with left_sh:
+        base_pts = SHAPE_PRESETS[preset_name]
+        st.caption("선택한 차트 패턴 미리보기 (아래 슬라이더로 각 구간 높이를 직접 수정할 수 있습니다)")
+        pt_cols = st.columns(8)
+        new_pts = []
+        for idx_p in range(8):
+            with pt_cols[idx_p]:
+                val_p = st.slider(
+                    f"P{idx_p + 1}",
+                    0.05,
+                    0.95,
+                    float(base_pts[idx_p]),
+                    step=0.05,
+                    key=f"sh_pt_{preset_name}_{idx_p}",
+                    label_visibility="collapsed",
+                )
+                new_pts.append(val_p)
+
+        preview_y = interpolate_pattern(new_pts, period)
+        p_fig = go.Figure(
+            go.Scatter(
+                x=list(range(1, period + 1)),
+                y=preview_y,
+                mode="lines",
+                line=dict(color="#d97706", width=3),
+                fill="tozeroy",
+                fillcolor="rgba(217, 119, 6, 0.08)",
+            )
         )
         p_fig.update_layout(
             height=210,
