@@ -820,16 +820,23 @@ if "is_unlocked" not in st.session_state:
 if "research_memo" not in st.session_state:
     st.session_state["research_memo"] = "오늘 시장 주도주 및 매매 복기 메모를 자유롭게 기록하세요."
 
-nav_cols = st.columns([1.2, 1.0, 0.95, 1.45, 1.2, 0.85, 2.35])
+nav_cols = st.columns([0.85, 1.15, 0.95, 0.9, 1.4, 1.15, 0.85, 1.75])
+
+# 🏠 홈 버튼 (언제든 첫 화면 '시장 상황'으로 이동)
+with nav_cols[0]:
+    if st.button("🏠 홈", key="nav_home", type="secondary", use_container_width=True, help="첫 화면(시장 상황)으로 이동"):
+        st.session_state["view"] = "시장 상황"
+        st.rerun()
+
 views = ["시장 상황", "스크리너", "차트북", "차트모양 검색기", "엑셀 내보내기"]
-for col, v_name in zip(nav_cols[:5], views):
+for col, v_name in zip(nav_cols[1:6], views):
     btn_type = "primary" if st.session_state["view"] == v_name else "secondary"
     if col.button(v_name, key=f"nav_{v_name}", type=btn_type, use_container_width=True):
         st.session_state["view"] = v_name
         st.rerun()
 
 # 🔒 잠금 / 개인 연구 탭 버튼
-with nav_cols[5]:
+with nav_cols[6]:
     lock_label = "🔓 연구" if st.session_state["is_unlocked"] else "🔒"
     lock_type = "primary" if st.session_state["view"] == "연구" else "secondary"
     if st.button(lock_label, key="nav_lock", type=lock_type, use_container_width=True, help="비밀번호 잠금 및 개인 연구 노트"):
