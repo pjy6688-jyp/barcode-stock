@@ -1,6 +1,6 @@
 """
 =============================================================================
-나만의 추세추종 서재 (MyStock Trend-Following Portal)
+바코드 지그미니!! (KRX 시장분석 & 스크리너)
 - 실제 KRX(한국거래소) 지수 및 종목 일봉 데이터를 서버에서 직접 조회합니다.
 - 무료 배포(Streamlit Community Cloud) 시 별도 PC 실행 없이 24시간 접속 가능합니다.
 
@@ -170,7 +170,7 @@ REGIME_COLORS = {
 }
 REGIME_ORDER = ["강한 상승", "상승 속 눌림", "조정", "추세 이탈", "하락", "반등 시도"]
 
-# 스크리너 & 50SMA 브레드스 계산용 대표 KRX 유동성 상위 40종목
+# 네트워크 일시 오류 시 사용할 기본 KRX 대표 40종목 (정상 시 아래 함수에서 코스피 200 + 코스닥 200 총 400종목 자동 수집)
 KRX_UNIVERSE = [
     ("005930", "삼성전자", "KOSPI", "반도체"),
     ("000660", "SK하이닉스", "KOSPI", "반도체"),
@@ -213,6 +213,63 @@ KRX_UNIVERSE = [
     ("257720", "실리콘투", "KOSDAQ", "화장품"),
     ("000250", "삼천당제약", "KOSDAQ", "바이오"),
 ]
+
+KNOWN_SECTOR_MAP = {code: sector for code, _, _, sector in KRX_UNIVERSE}
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def get_top400_krx_universe() -> list[tuple[str, str, str, str, float]]:
+    """KRX 전체 상장 목록에서 코스피 시총 상위 200종목 + 코스닥 시총 상위 200종목(총 400종목)을 추출합니다."""
+    try:
+        listing = fdr.StockListing("KRX")
+        if listing is None or listing.empty:
+            raise ValueError("Empty KRX listing")
+
+        code_col = "Code" if "Code" in listing.columns else "Symbol"
+        listing = listing[listing["Market"].isin(["KOSPI", "KOSDAQ"])].copy()
+        listing[code_col] = listing[code_col].astype(str).str.zfill(6)
+        listing["Name"] = listing["Name"].astype(str)
+        listing["Marcap"] = pd.to_numeric(listing.get("Marcap", 0), errors="coerce").fillna(0.0)
+
+        # 보통주만 선별 (우선주·스팩 제외)
+        is_common = (
+            listing[code_col].str.match(r"^\d{5}0$")
+            & ~listing["Name"].str.contains("스팩|SPAC", case=False, na=False)
+        )
+        listing = listing[is_common]
+
+        # 업종(섹터) 매핑 (실패 시 기본 맵 사용)
+        sector_map = dict(KNOWN_SECTOR_MAP)
+        try:
+            desc = fdr.StockListing("KRX-DESC")
+            if desc is not None and not desc.empty and "Sector" in desc.columns:
+                d_code = "Code" if "Code" in desc.columns else "Symbol"
+                for _, r in desc[[d_code, "Sector"]].dropna().iterrows():
+                    c_str = str(r[d_code]).zfill(6)
+                    if c_str not in sector_map and str(r["Sector"]).strip():
+                        sector_map[c_str] = str(r["Sector"]).strip()
+        except Exception:
+            pass
+
+        kospi_top = listing[listing["Market"] == "KOSPI"].sort_values("Marcap", ascending=False).head(200)
+        kosdaq_top = listing[listing["Market"] == "KOSDAQ"].sort_values("Marcap", ascending=False).head(200)
+        combined = pd.concat([kospi_top, kosdaq_top], ignore_index=True).sort_values("Marcap", ascending=False)
+
+        out = []
+        for _, r in combined.iterrows():
+            code = r[code_col]
+            name = r["Name"]
+            market = r["Market"]
+            sector = sector_map.get(code, market)
+            marcap_tril = round(float(r["Marcap"]) / 1e12, 2)
+            out.append((code, name, market, sector, marcap_tril))
+
+        if len(out) >= 50:
+            return out
+    except Exception:
+        pass
+
+    return [(c, n, m, s, 0.0) for c, n, m, s in KRX_UNIVERSE]
 
 
 # -----------------------------------------------------------------------------
@@ -363,7 +420,6 @@ def load_futures_data() -> dict:
             if raw is not None and len(raw) >= 2:
                 df_tmp = raw[["Open", "High", "Low", "Close", "Volume"]].dropna()
                 if sym == "229200":
-                    # ETF 가격을 코스닥150 포인트 스케일(/10)로 환산
                     for c in ("Open", "High", "Low", "Close"):
                         df_tmp[c] = df_tmp[c] / 10.0
                 kq150_df = classify_daily_regimes(df_tmp)
@@ -377,7 +433,6 @@ def load_futures_data() -> dict:
         spot_p = live_kq150["price"] if live_kq150 else float(last["Close"])
         diff = live_kq150["diff"] if live_kq150 else (spot_p - float(prev["Close"]))
         pct = live_kq150["pct"] if live_kq150 else ((diff / max(1.0, float(prev["Close"]))) * 100)
-        # 코스닥150 선물 추정 베이시스 (최근 5일 추세 기반)
         fut_est = round(spot_p * (1.0 + (0.0012 if pct >= 0 else -0.0018)), 2)
         out["KOSDAQ150"] = {
             "label": "코스닥150 선물",
@@ -390,13 +445,16 @@ def load_futures_data() -> dict:
         }
 
     return out
+
+
 @st.cache_data(ttl=3600, show_spinner=False)
 def load_krx_universe_data() -> tuple[dict, pd.DataFrame, pd.Series]:
-    """KRX 주요 40종목의 실제 일봉 데이터를 병렬 수집하고 지표 및 50SMA 브레드스를 계산합니다."""
+    """코스피 200 + 코스닥 200(총 400종목)의 실제 일봉 데이터를 병렬 수집하고 지표 및 50SMA 브레드스를 계산합니다."""
+    universe_items = get_top400_krx_universe()
     start = (datetime.now() - timedelta(days=460)).strftime("%Y-%m-%d")
 
     def fetch_one(item):
-        code, name, market, sector = item
+        code, name, market, sector, marcap_tril = item
         try:
             df = fdr.DataReader(code, start)
             if df is None or len(df) < 60:
@@ -408,7 +466,7 @@ def load_krx_universe_data() -> tuple[dict, pd.DataFrame, pd.Series]:
             df["SMA150"] = df["Close"].rolling(150).mean()
             df["SMA200"] = df["Close"].rolling(200).mean()
             df["Above50"] = (df["Close"] > df["SMA50"]).astype(float)
-            return code, name, market, sector, df
+            return code, name, market, sector, marcap_tril, df
         except Exception:
             return None
 
@@ -416,13 +474,13 @@ def load_krx_universe_data() -> tuple[dict, pd.DataFrame, pd.Series]:
     rows = []
     above50_list = []
 
-    with ThreadPoolExecutor(max_workers=10) as ex:
-        results = list(ex.map(fetch_one, KRX_UNIVERSE))
+    with ThreadPoolExecutor(max_workers=24) as ex:
+        results = list(ex.map(fetch_one, universe_items))
 
     for res in results:
         if not res:
             continue
-        code, name, market, sector, df = res
+        code, name, market, sector, marcap_tril, df = res
         hist_map[code] = df
         above50_list.append(df["Above50"].rename(code))
 
@@ -466,6 +524,7 @@ def load_krx_universe_data() -> tuple[dict, pd.DataFrame, pd.Series]:
             "종목명": name,
             "시장": market,
             "섹터": sector,
+            "시총(조)": marcap_tril,
             "현재가": int(round(close)),
             "등락률(%)": round(pct, 2),
             "3개월수익(%)": round(ret3m, 1),
@@ -627,10 +686,16 @@ def build_stock_candle_chart(df: pd.DataFrame, title: str, days: int = 120) -> g
 
 
 # -----------------------------------------------------------------------------
-# 5. 3대 트레이더 전략 매칭률 계산
+# 5. 3대 트레이더 전략 매칭률 계산 및 필터링
 # -----------------------------------------------------------------------------
-def score_strategies(df: pd.DataFrame, strategy: str, min_rs: int, max_pullback: float) -> pd.DataFrame:
-    """윌리엄 오닐 / 마크 미너비니 / 쿨라메기 조건에 따른 매칭률(%)을 계산합니다."""
+def score_strategies(
+    df: pd.DataFrame,
+    strategy: str,
+    min_rs: int,
+    max_pullback: float,
+    strict_filter: bool = True,
+) -> pd.DataFrame:
+    """윌리엄 오닐 / 마크 미너비니 / 쿨라메기 조건에 따른 매칭률(%) 계산 및 필터링."""
     res = df.copy()
     scores = []
     for _, r in res.iterrows():
@@ -657,6 +722,14 @@ def score_strategies(df: pd.DataFrame, strategy: str, min_rs: int, max_pullback:
         scores.append(int(round((pts / total) * 100)))
 
     res["매칭률(%)"] = scores
+
+    # 슬라이더 조건(RS & 고점 괴리/수축폭)에 맞춰 실제 종목 목록 필터링
+    if strict_filter:
+        if strategy == "크리스티안 쿨라메기 (브레이크아웃)":
+            res = res[(res["RS"] >= min_rs) & (res["최근수축폭(%)"] <= max_pullback)]
+        else:
+            res = res[(res["RS"] >= min_rs) & (res["52주고점괴리(%)"] <= max_pullback)]
+
     return res.sort_values(by=["매칭률(%)", "RS"], ascending=[False, False])
 
 
@@ -724,7 +797,6 @@ def build_shape_match_chart(
 
     fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.04, row_heights=[0.74, 0.26])
 
-    # 1) 그린 패턴 오버레이 (회색 점선)
     fig.add_trace(
         go.Scatter(
             x=sub_match.index,
@@ -736,7 +808,6 @@ def build_shape_match_chart(
         row=1, col=1,
     )
 
-    # 2) 실제 매칭 구간 주가
     fig.add_trace(
         go.Scatter(
             x=sub_match.index,
@@ -748,7 +819,6 @@ def build_shape_match_chart(
         row=1, col=1,
     )
 
-    # 3) 과거 유사 구간인 경우 이후 +30거래일 실제 궤적
     if future_days > 0 and total_end > end_idx:
         sub_fut = df.iloc[end_idx - 1 : total_end]
         is_up = float(sub_fut["Close"].iloc[-1]) >= float(sub_fut["Close"].iloc[0])
@@ -765,7 +835,6 @@ def build_shape_match_chart(
             row=1, col=1,
         )
 
-    # 4) 하단 거래대금(억원) 막대
     fig.add_trace(
         go.Bar(
             x=sub_all.index,
@@ -802,7 +871,7 @@ def get_admin_password() -> str:
 # -----------------------------------------------------------------------------
 # 6. 메인 앱 실행 및 내비게이션
 # -----------------------------------------------------------------------------
-with st.spinner("KRX 실제 지수·선물 및 종목 데이터를 불러오는 중입니다..."):
+with st.spinner("KRX 실제 지수·선물 및 코스피 200 + 코스닥 200(총 400종목) 데이터를 불러오는 중입니다... (최초 1회 약 25~40초 소요)"):
     idx_data = load_index_data()
     fut_data = load_futures_data()
     hist_map, universe_df, breadth_pct = load_krx_universe_data()
@@ -997,13 +1066,17 @@ elif st.session_state["view"] == "스크리너":
             ["윌리엄 오닐 (컵 위드 핸들)", "마크 미너비니 (트렌드 & VCP)", "크리스티안 쿨라메기 (브레이크아웃)"],
         )
     with f2:
-        min_rs = st.slider("최소 RS 강도", 50, 95, 70)
+        min_rs = st.slider("최소 RS 강도", 30, 95, 70)
     with f3:
-        max_pullback = st.slider("최대 고점 괴리/수축 (%)", 5, 35, 20)
+        max_pullback = st.slider("최대 고점 괴리/수축 (%)", 5, 50, 20)
     with f4:
         search_q = st.text_input("종목명 / 섹터 검색", placeholder="예: 삼성전자, 방산")
 
-    scored = score_strategies(universe_df, strategy, min_rs, float(max_pullback))
+    opt1, opt2 = st.columns([2, 3])
+    with opt1:
+        strict_filter = st.checkbox("슬라이더 조건 충족 종목만 필터링", value=True)
+
+    scored = score_strategies(universe_df, strategy, min_rs, float(max_pullback), strict_filter=strict_filter)
     if search_q.strip():
         q = search_q.strip().lower()
         scored = scored[
@@ -1012,13 +1085,18 @@ elif st.session_state["view"] == "스크리너":
             | scored["섹터"].str.lower().str.contains(q)
         ]
 
-    st.dataframe(
-        scored[["코드", "종목명", "시장", "섹터", "현재가", "등락률(%)", "매칭률(%)", "RS", "52주고점괴리(%)", "ADR(%)", "20일거래대금(억)"]],
-        use_container_width=True,
-        hide_index=True,
-    )
+    with opt2:
+        st.caption(f"조건 충족: **{len(scored)}종목** (전체 {len(universe_df)}종목 중 · 기준일 {latest_date})")
 
-    if not scored.empty:
+    if scored.empty:
+        st.warning("현재 슬라이더 조건을 만족하는 종목이 없습니다. '최소 RS 강도'를 낮추거나 '최대 고점 괴리/수축 (%)'을 높여 보세요.")
+    else:
+        st.dataframe(
+            scored[["코드", "종목명", "시장", "섹터", "시총(조)", "현재가", "등락률(%)", "매칭률(%)", "RS", "52주고점괴리(%)", "최근수축폭(%)", "ADR(%)", "20일거래대금(억)"]],
+            use_container_width=True,
+            hide_index=True,
+        )
+
         pick_name = st.selectbox("차트 상세 보기 종목 선택", scored["종목명"].tolist())
         pick_code = scored.loc[scored["종목명"] == pick_name, "코드"].iloc[0]
         if pick_code in hist_map:
@@ -1034,7 +1112,7 @@ elif st.session_state["view"] == "차트북":
     st.markdown("#### 📖 RS 상위 주도주 차트북")
     c_opt1, c_opt2 = st.columns([1.2, 3])
     with c_opt1:
-        top_n = st.selectbox("표시 종목 수", [6, 10, 16], index=0)
+        top_n = st.selectbox("표시 종목 수", [6, 10, 16, 24], index=0)
     with c_opt2:
         mkt_filter = st.radio("시장 필터", ["전체", "KOSPI", "KOSDAQ"], horizontal=True)
 
@@ -1068,7 +1146,6 @@ elif st.session_state["view"] == "차트모양 검색기":
         mkt_opt = st.selectbox("시장", ["전체", "KOSPI", "KOSDAQ"])
         do_hist = st.toggle("과거 구간도 검색 (+20/+60거래일 이후 수익률 분석)", value=True)
 
-    # 프리셋 변경 시 8개 커스텀 포인트 초기화
     if st.session_state.get("sh_last_preset") != preset_name:
         st.session_state["sh_last_preset"] = preset_name
         st.session_state["sh_pts"] = list(SHAPE_PRESETS[preset_name])
@@ -1084,7 +1161,6 @@ elif st.session_state["view"] == "차트모양 검색기":
             new_pts.append(val)
         st.session_state["sh_pts"] = new_pts
 
-        # 현재 설정된 패턴 미리보기 차트
         preview_y = interpolate_pattern(new_pts, period)
         p_fig = go.Figure()
         p_fig.add_trace(
@@ -1107,7 +1183,6 @@ elif st.session_state["view"] == "차트모양 검색기":
         )
         st.plotly_chart(p_fig, use_container_width=True)
 
-    # 실제 KRX 종목 매칭 실행
     drawn_price = interpolate_pattern(new_pts, period)
     drawn_norm = (drawn_price - drawn_price.min()) / max(1e-9, drawn_price.max() - drawn_price.min())
     drawn_vol = np.linspace(0.3, 1.0, period)
@@ -1126,7 +1201,6 @@ elif st.session_state["view"] == "차트모양 검색기":
         closes = df["Close"].values.astype(float)
         tvals = (df["Close"].values * df["Volume"].values).astype(float) / 1e8
 
-        # 1) 오늘(최근 period일) 매칭
         s_today = len(closes) - period
         seg_p = closes[s_today:]
         volat = ((seg_p.max() - seg_p.min()) / max(1.0, seg_p.min())) * 100.0
@@ -1139,7 +1213,6 @@ elif st.session_state["view"] == "차트모양 검색기":
                 "start_idx": s_today, "score": score, "price": row["현재가"], "pct": row["등락률(%)"]
             })
 
-        # 2) 과거 유사 구간 매칭 (+60거래일 이후 수익률 계산)
         if do_hist and len(closes) > period + 65:
             max_s = len(closes) - period - 60
             best_h = None
@@ -1229,7 +1302,7 @@ elif st.session_state["view"] == "엑셀 내보내기":
 elif st.session_state["view"] == "연구":
     st.markdown("#### 🔒 개인 연구 서재 & 관리자 잠금")
     if not st.session_state["is_unlocked"]:
-        st.info("개인 매매 일지와 비공개 전략 연구 노트를 보려면 비밀번호를 입력하세요. (초기 비밀번호: `1234`)")
+        st.info("개인 매매 일지와 비공개 전략 연구 노트를 보려면 비밀번호를 입력하세요.")
         pw_col1, pw_col2 = st.columns([2, 1])
         with pw_col1:
             pw_input = st.text_input("관리자 비밀번호", type="password", placeholder="비밀번호 입력")
