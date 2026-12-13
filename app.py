@@ -145,6 +145,13 @@ st.markdown(
         font-size: 0.8rem;
         color: #ffffff;
     }
+    /* 소제목 옆 자동 책갈피(#...) 링크 숨김 — 주소창을 깔끔하게 유지 */
+    [data-testid="stHeaderActionElements"],
+    .stHeadingContainer a,
+    h1 a, h2 a, h3 a, h4 a, h5 a, h6 a {
+        display: none !important;
+        pointer-events: none !important;
+    }
     </style>
     """,
     unsafe_allow_html=True,
