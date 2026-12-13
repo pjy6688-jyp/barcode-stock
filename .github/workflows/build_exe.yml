@@ -1,60 +1,46 @@
-name: Build Windows EXE (Barcode Jigmini)
-
-on:
-workflow_dispatch:
-push:
-paths:
-- '.github/workflows/build_exe.yml'
-
-jobs:
-build-windows-exe:
-runs-on: windows-latest
-
-steps:
-  - name: Setup Python 3.11
-    uses: actions/setup-python@v5
-    with:
-      python-version: '3.11'
-
-  - name: Install PyWebView and PyInstaller
-    run: |
-      python -m pip install --upgrade pip
-      pip install pywebview pyinstaller
-
-  - name: Create Desktop Launcher Script
-    shell: bash
-    run: |
-      cat << 'EOF' > launcher.py
-      import sys
-      import webview
-
-      APP_TITLE = "바코드 지그미니!! | KRX 시장분석 & 스크리너"
-      APP_URL = "https://barcode-stock.streamlit.app/"
-
-      def main():
-          try:
-              webview.create_window(
-                  title=APP_TITLE,
-                  url=APP_URL,
-                  width=1360,
-                  height=860,
-                  min_size=(960, 640),
-                  resizable=True,
-              )
-              webview.start()
-          except Exception as exc:
-              print(f"실행 중 오류가 발생했습니다: {exc}", file=sys.stderr)
-
-      if __name__ == "__main__":
-          main()
-      EOF
-
-  - name: Compile Windows EXE
-    run: |
-      pyinstaller --noconsole --onefile --clean --collect-all webview --name "Barcode_Jigmini" launcher.py
-
-  - name: Upload EXE Artifact
-    uses: actions/upload-artifact@v4
-    with:
-      name: Barcode_Jigmini_Windows_EXE
-      path: dist/Barcode_Jigmini.exe
+{
+"name": "Build Windows EXE",
+"on": {
+"workflow_dispatch": {},
+"push": {
+"paths": [
+".github/workflows/build_exe.yml"
+]
+}
+},
+"jobs": {
+"build-windows-exe": {
+"runs-on": "windows-latest",
+"steps": [
+{
+"name": "Setup Python 3.11",
+"uses": "actions/setup-python@v5",
+"with": {
+"python-version": "3.11"
+}
+},
+{
+"name": "Install PyWebView and PyInstaller",
+"run": "python -m pip install --upgrade pip\npip install pywebview pyinstaller"
+},
+{
+"name": "Create Launcher Script",
+"shell": "bash",
+"run": "cat << 'EOF' > launcher.py\nimport webview\nwebview.create_window('바코드 지그미니!!', 'https://barcode-stock.streamlit.app/', width=1360, height=860, min_size=(960, 640), resizable=True)\nwebview.start()\nEOF"
+},
+{
+"name": "Build EXE",
+"run": "pyinstaller --noconsole --onefile --clean --collect-all webview --name Barcode_Jigmini launcher.py"
+},
+{
+"name": "Upload EXE Artifact",
+"uses": "actions/upload-artifact@v4",
+"with": {
+"name": "Barcode_Jigmini_Windows_EXE",
+"path": "dist/Barcode_Jigmini.exe"
+}
+}
+]
+}
+}
+}
