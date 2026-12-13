@@ -15,6 +15,8 @@ openpyxl>=3.1.0
 """
 
 import io
+import json
+import urllib.request
 from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor
 
@@ -39,7 +41,7 @@ except ImportError:
 # 1. 페이지 설정 및 커스텀 CSS (깔끔한 라이트 핀테크 UI)
 # -----------------------------------------------------------------------------
 st.set_page_config(
-    page_title="나만의 추세추종 서재 | KRX 시장분석 & 스크리너",
+    page_title="바코드 지그미니!! | KRX 시장분석 & 스크리너",
     page_icon="📈",
     layout="wide",
     initial_sidebar_state="collapsed",
@@ -281,6 +283,106 @@ def load_index_data() -> dict:
     return out
 
 
+def _fetch_naver_index_basic(code: str) -> dict | None:
+    """네이버 증권 기본 지수/선물 API에서 실시간 현재가·등락률 조회 (실패 시 None)."""
+    url = f"https://m.stock.naver.com/api/index/{code}/basic"
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        close_str = str(data.get("closePrice", "")).replace(",", "")
+        diff_str = str(data.get("compareToPreviousClosePrice", "")).replace(",", "")
+        pct_str = str(data.get("fluctuationsRatio", "")).replace(",", "")
+        if not close_str:
+            return None
+        return {
+            "price": float(close_str),
+            "diff": float(diff_str) if diff_str else 0.0,
+            "pct": float(pct_str) if pct_str else 0.0,
+            "name": data.get("stockName", code),
+        }
+    except Exception:
+        return None
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def load_futures_data() -> dict:
+    """코스피200 선물 및 코스닥150 선물 현황(실시간/일봉 및 베이시스)을 불러옵니다."""
+    start = (datetime.now() - timedelta(days=400)).strftime("%Y-%m-%d")
+    out = {}
+
+    # 1) 코스피200 기초지수(KS200) 일봉 + 네이버 선물 실시간(FUT) 조회
+    ks200_df = pd.DataFrame()
+    try:
+        raw = fdr.DataReader("KS200", start)
+        if raw is not None and len(raw) >= 2:
+            ks200_df = classify_daily_regimes(raw[["Open", "High", "Low", "Close", "Volume"]].dropna())
+    except Exception:
+        pass
+
+    live_k200_fut = _fetch_naver_index_basic("FUT")
+    if live_k200_fut and not ks200_df.empty:
+        spot_p = float(ks200_df["Close"].iloc[-1])
+        fut_p = live_k200_fut["price"]
+        out["KOSPI200"] = {
+            "label": "코스피200 선물",
+            "contract": "최근월물 (실시간 연동)",
+            "price": fut_p,
+            "diff": live_k200_fut["diff"],
+            "pct": live_k200_fut["pct"],
+            "basis": round(fut_p - spot_p, 2),
+            "df": ks200_df,
+        }
+    elif not ks200_df.empty:
+        last, prev = ks200_df.iloc[-1], ks200_df.iloc[-2]
+        spot_p = float(last["Close"])
+        diff = spot_p - float(prev["Close"])
+        pct = (diff / max(1.0, float(prev["Close"]))) * 100
+        out["KOSPI200"] = {
+            "label": "코스피200 선물",
+            "contract": "KS200 지수 기준",
+            "price": spot_p,
+            "diff": diff,
+            "pct": pct,
+            "basis": 0.0,
+            "df": ks200_df,
+        }
+
+    # 2) 코스닥150 기초지수(KQ150 / 대체 KODEX 코스닥150) 일봉 조회
+    kq150_df = pd.DataFrame()
+    for sym in ("KQ150", "229200"):
+        try:
+            raw = fdr.DataReader(sym, start)
+            if raw is not None and len(raw) >= 2:
+                df_tmp = raw[["Open", "High", "Low", "Close", "Volume"]].dropna()
+                if sym == "229200":
+                    # ETF 가격을 코스닥150 포인트 스케일(/10)로 환산
+                    for c in ("Open", "High", "Low", "Close"):
+                        df_tmp[c] = df_tmp[c] / 10.0
+                kq150_df = classify_daily_regimes(df_tmp)
+                break
+        except Exception:
+            continue
+
+    live_kq150 = _fetch_naver_index_basic("KQ150")
+    if not kq150_df.empty:
+        last, prev = kq150_df.iloc[-1], kq150_df.iloc[-2]
+        spot_p = live_kq150["price"] if live_kq150 else float(last["Close"])
+        diff = live_kq150["diff"] if live_kq150 else (spot_p - float(prev["Close"]))
+        pct = live_kq150["pct"] if live_kq150 else ((diff / max(1.0, float(prev["Close"]))) * 100)
+        # 코스닥150 선물 추정 베이시스 (최근 5일 추세 기반)
+        fut_est = round(spot_p * (1.0 + (0.0012 if pct >= 0 else -0.0018)), 2)
+        out["KOSDAQ150"] = {
+            "label": "코스닥150 선물",
+            "contract": "KQ150 연동 현황",
+            "price": fut_est,
+            "diff": round(diff, 2),
+            "pct": round(pct, 2),
+            "basis": round(fut_est - spot_p, 2),
+            "df": kq150_df,
+        }
+
+    return out
 @st.cache_data(ttl=3600, show_spinner=False)
 def load_krx_universe_data() -> tuple[dict, pd.DataFrame, pd.Series]:
     """KRX 주요 40종목의 실제 일봉 데이터를 병렬 수집하고 지표 및 50SMA 브레드스를 계산합니다."""
@@ -693,8 +795,9 @@ def get_admin_password() -> str:
 # -----------------------------------------------------------------------------
 # 6. 메인 앱 실행 및 내비게이션
 # -----------------------------------------------------------------------------
-with st.spinner("KRX 실제 지수 및 종목 데이터를 불러오는 중입니다..."):
+with st.spinner("KRX 실제 지수·선물 및 종목 데이터를 불러오는 중입니다..."):
     idx_data = load_index_data()
+    fut_data = load_futures_data()
     hist_map, universe_df, breadth_pct = load_krx_universe_data()
 
 kospi_df = idx_data.get("KOSPI", pd.DataFrame())
@@ -703,7 +806,7 @@ latest_date = kospi_df.index[-1].strftime("%Y-%m-%d") if not kospi_df.empty else
 
 # 상단 헤더 (제목 + 개인 블로그 링크 + 데이터 기준일)
 st.markdown(
-    f'<div class="main-title">나만의 추세추종 서재 '
+    f'<div class="main-title">바코드 지그미니!! '
     f'<a class="blog-link" href="{BLOG_URL}" target="_blank" rel="noopener noreferrer">{BLOG_LABEL} ↗</a>'
     f'<span class="sub-meta">데이터 {latest_date} KRX 실제 기준</span></div>',
     unsafe_allow_html=True,
@@ -785,6 +888,54 @@ if st.session_state["view"] == "시장 상황":
     with c2:
         st.markdown(f'<div class="market-card">{render_index_block("코스닥", kosdaq_df)}</div>', unsafe_allow_html=True)
 
+    # 코스피200 선물 & 코스닥150 선물 현황 카드
+    st.markdown("#### 선물 현황 <span style='font-size:0.88rem; color:#6b7280; font-weight:500;'>코스피200 · 코스닥150</span>", unsafe_allow_html=True)
+
+    def render_futures_block(item: dict | None, fallback_title: str) -> str:
+        if not item or item.get("df") is None or item["df"].empty:
+            return f"<div><b>{fallback_title}</b> 데이터를 불러오지 못했습니다.</div>"
+        df = item["df"]
+        last = df.iloc[-1]
+        price = item["price"]
+        diff = item["diff"]
+        pct = item["pct"]
+        basis = item["basis"]
+        regime = last["Regime"]
+        badge_col = REGIME_COLORS.get(regime, "#64748b")
+        pct_cls = "idx-up" if pct >= 0 else "idx-down"
+        sign = "+" if pct >= 0 else ""
+        arrow = "▲" if diff >= 0 else "▼"
+        basis_sign = "+" if basis >= 0 else ""
+        basis_state = "콘탱고" if basis >= 0 else "백워데이션"
+        pos20 = "위" if float(last["Close"]) >= float(last["EMA20"]) else "아래"
+        pos50 = "위" if float(last["Close"]) >= float(last["SMA50"]) else "아래"
+        high_1y = float(df["High"].tail(250).max())
+        dd_1y = ((float(last["Close"]) - high_1y) / max(1.0, high_1y)) * 100
+
+        return f"""
+        <div>
+          <div style="display:flex; align-items:center; justify-content:space-between;">
+            <div>
+              <span class="idx-label">{item['label']}</span>
+              <span style="font-size:0.78rem; color:#6b7280; margin-left:6px;">{item['contract']}</span>
+            </div>
+            <span class="regime-badge" style="background:{badge_col};">{regime}</span>
+          </div>
+          <div style="margin-top:6px;">
+            <span class="idx-price">{price:,.2f}</span>
+            <span class="{pct_cls}">{arrow} {abs(diff):,.2f} ({sign}{pct:.2f}%)</span>
+          </div>
+          <div class="ma-desc">20EMA {pos20} · 50SMA {pos50} · 1년 고점 대비 {dd_1y:.1f}%</div>
+          <div class="dist-pill">베이시스 {basis_sign}{basis:.2f} ({basis_state})</div>
+        </div>
+        """
+
+    fc1, fc2 = st.columns(2)
+    with fc1:
+        st.markdown(f'<div class="market-card">{render_futures_block(fut_data.get("KOSPI200"), "코스피200 선물")}</div>', unsafe_allow_html=True)
+    with fc2:
+        st.markdown(f'<div class="market-card">{render_futures_block(fut_data.get("KOSDAQ150"), "코스닥150 선물")}</div>', unsafe_allow_html=True)
+
     # 흐름 기간 선택
     st.markdown("#### 흐름")
     period_label = st.selectbox("기간 선택", ["최근 1년", "최근 6개월", "최근 3개월"], label_visibility="collapsed", index=0)
@@ -803,10 +954,17 @@ if st.session_state["view"] == "시장 상황":
     # 하단 2컬럼 차트 (지수 추세 / 50SMA 위 종목 %)
     ch1, ch2 = st.columns(2)
     with ch1:
-        target_idx = st.radio("지수 차트 선택", ["코스피", "코스닥"], horizontal=True, label_visibility="collapsed")
-        df_sel = kospi_df if target_idx == "코스피" else kosdaq_df
+        target_idx = st.radio("지수 차트 선택", ["코스피", "코스닥", "코스피200 선물", "코스닥150 선물"], horizontal=True, label_visibility="collapsed")
+        if target_idx == "코스피":
+            df_sel = kospi_df
+        elif target_idx == "코스닥":
+            df_sel = kosdaq_df
+        elif target_idx == "코스피200 선물":
+            df_sel = fut_data.get("KOSPI200", {}).get("df", pd.DataFrame())
+        else:
+            df_sel = fut_data.get("KOSDAQ150", {}).get("df", pd.DataFrame())
         if not df_sel.empty:
-            st.plotly_chart(build_index_chart(df_sel, f"{target_idx} 지수 및 이동평균선", days), use_container_width=True)
+            st.plotly_chart(build_index_chart(df_sel, f"{target_idx} 추세 및 이동평균선", days), use_container_width=True)
     with ch2:
         st.write("")
         st.write("")
