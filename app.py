@@ -59,399 +59,161 @@ except ImportError:
     st.stop()
 
 # -----------------------------------------------------------------------------
-# 1. 페이지 설정 및 커스텀 CSS (깔끔한 라이트 핀테크 UI)
+# 3. 키움증권 공식 REST API 연동 모듈 & 실제 KRX 데이터 수집
 # -----------------------------------------------------------------------------
-st.set_page_config(
-    page_title="바코드 지그미니!! | KRX 시장분석 & 스크리너",
-    page_icon="📈",
-    layout="wide",
-    initial_sidebar_state="collapsed",
-)
-
-st.markdown(
-    """
-    <style>
-    @import url('https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css');
-    html, body, [class*="css"] {
-        font-family: 'Pretendard', -apple-system, BlinkMacSystemFont, sans-serif;
-    }
-    .block-container {
-        padding-top: 2rem;
-        padding-bottom: 3rem;
-        max-width: 1280px;
-    }
-    .main-title {
-        font-size: 1.85rem;
-        font-weight: 800;
-        color: #191f28;
-        letter-spacing: -0.5px;
-        margin-bottom: 0.25rem;
-    }
-    .sub-meta {
-        font-size: 0.9rem;
-        color: #6b7280;
-        margin-left: 10px;
-        font-weight: 500;
-    }
-    .blog-link {
-        font-size: 0.9rem;
-        color: #4e5968 !important;
-        text-decoration: none;
-        margin-left: 10px;
-        font-weight: 600;
-    }
-    .blog-link:hover {
-        color: #e11d48 !important;
-        text-decoration: underline;
-    }
-    .market-card {
-        background: #f8f9fb;
-        border: 1px solid #eceff3;
-        border-radius: 16px;
-        padding: 20px 24px;
-        margin-top: 8px;
-        margin-bottom: 20px;
-    }
-    .idx-label {
-        font-size: 0.95rem;
-        font-weight: 700;
-        color: #333d4b;
-    }
-    .idx-price {
-        font-size: 1.75rem;
-        font-weight: 800;
-        color: #191f28;
-        font-variant-numeric: tabular-nums;
-    }
-    .idx-up { color: #e11d48; font-weight: 700; font-size: 1.15rem; margin-left: 6px; }
-    .idx-down { color: #2563eb; font-weight: 700; font-size: 1.15rem; margin-left: 6px; }
-    .ma-desc {
-        font-size: 0.85rem;
-        color: #6b7280;
-        margin-top: 6px;
-    }
-    .dist-pill {
-        display: inline-block;
-        margin-top: 10px;
-        padding: 4px 12px;
-        background: #ffffff;
-        border: 1px solid #e5e8eb;
-        border-radius: 999px;
-        font-size: 0.82rem;
-        font-weight: 600;
-        color: #4e5968;
-    }
-    .regime-badge {
-        display: inline-block;
-        padding: 3px 10px;
-        border-radius: 999px;
-        font-size: 0.8rem;
-        font-weight: 700;
-        color: #ffffff;
-        margin-left: 8px;
-    }
-    .regime-legend {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 6px;
-        align-items: center;
-        margin: 8px 0 12px 0;
-        font-size: 0.85rem;
-        color: #4e5968;
-    }
-    .legend-chip {
-        padding: 3px 10px;
-        border-radius: 8px;
-        font-weight: 700;
-        font-size: 0.8rem;
-        color: #ffffff;
-    }
-    /* 소제목 옆 자동 책갈피(#...) 링크 숨김 — 주소창을 깔끔하게 유지 */
-    [data-testid="stHeaderActionElements"],
-    .stHeadingContainer a,
-    h1 a, h2 a, h3 a, h4 a, h5 a, h6 a {
-        display: none !important;
-        pointer-events: none !important;
-    }
-    /* 모바일에서 세로 스크롤 보호 및 더블탭 시 브라우저 전체 확대 방지 */
-    .js-plotly-plot,
-    .js-plotly-plot * {
-        touch-action: pan-y !important;
-    }
-    /* 모바일 슬라이더 내부(BaseWeb)의 touch-action: none을 덮어써 세로 스크롤 정상 허용 */
-    [data-testid="stSlider"],
-    [data-testid="stSlider"] *,
-    [data-baseweb="slider"],
-    [data-baseweb="slider"] * {
-        touch-action: pan-y !important;
-    }
-    [data-testid="stSlider"].lp-slider-active,
-    [data-testid="stSlider"].lp-slider-active * {
-        touch-action: none !important;
-    }
-    [data-testid="stSlider"].lp-slider-active [role="slider"] {
-        box-shadow: 0 0 0 6px rgba(225, 29, 72, 0.28) !important;
-        transform: scale(1.22);
-        transition: transform 0.12s ease, box-shadow 0.12s ease;
-    }
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
-
-# -----------------------------------------------------------------------------
-# 2. 국면(Regime) 정의 및 색상 팔레트
-# -----------------------------------------------------------------------------
-REGIME_COLORS = {
-    "강한 상승": "#3d8b40",
-    "상승 속 눌림": "#8fd974",
-    "조정": "#eab308",
-    "추세 이탈": "#ea7b2d",
-    "하락": "#d63638",
-    "반등 시도": "#5b9bd5",
+KIWOOM_DOMAINS = {
+    "real": "https://api.kiwoom.com",
+    "mock": "https://mockapi.kiwoom.com",
 }
-REGIME_ORDER = ["강한 상승", "상승 속 눌림", "조정", "추세 이탈", "하락", "반등 시도"]
-
-# 네트워크 일시 오류 시 사용할 기본 KRX 대표 40종목 (정상 시 아래 함수에서 코스피 200 + 코스닥 200 총 400종목 자동 수집)
-KRX_UNIVERSE = [
-    ("005930", "삼성전자", "KOSPI", "반도체"),
-    ("000660", "SK하이닉스", "KOSPI", "반도체"),
-    ("012450", "한화에어로스페이스", "KOSPI", "방산"),
-    ("267260", "HD현대일렉트릭", "KOSPI", "전력기기"),
-    ("298040", "효성중공업", "KOSPI", "전력기기"),
-    ("064350", "현대로템", "KOSPI", "방산"),
-    ("003230", "삼양식품", "KOSPI", "음식료"),
-    ("005380", "현대차", "KOSPI", "자동차"),
-    ("000270", "기아", "KOSPI", "자동차"),
-    ("035420", "NAVER", "KOSPI", "플랫폼"),
-    ("035720", "카카오", "KOSPI", "플랫폼"),
-    ("373220", "LG에너지솔루션", "KOSPI", "2차전지"),
-    ("207940", "삼성바이오로직스", "KOSPI", "바이오"),
-    ("068270", "셀트리온", "KOSPI", "바이오"),
-    ("105560", "KB금융", "KOSPI", "금융"),
-    ("055550", "신한지주", "KOSPI", "금융"),
-    ("329180", "HD현대중공업", "KOSPI", "조선"),
-    ("042660", "한화오션", "KOSPI", "조선"),
-    ("009540", "HD한국조선해양", "KOSPI", "조선"),
-    ("034020", "두산에너빌리티", "KOSPI", "원전/기계"),
-    ("010120", "LS ELECTRIC", "KOSPI", "전력기기"),
-    ("079550", "LIG넥스원", "KOSPI", "방산"),
-    ("047810", "한국항공우주", "KOSPI", "방산"),
-    ("259960", "크래프톤", "KOSPI", "게임"),
-    ("042700", "한미반도체", "KOSPI", "반도체"),
-    ("007660", "이수페타시스", "KOSPI", "반도체"),
-    ("000100", "유한양행", "KOSPI", "제약"),
-    ("278470", "에이피알", "KOSPI", "화장품"),
-    ("196170", "알테오젠", "KOSDAQ", "바이오"),
-    ("277810", "레인보우로보틱스", "KOSDAQ", "로봇"),
-    ("141080", "리가켐바이오", "KOSDAQ", "바이오"),
-    ("087010", "펩트론", "KOSDAQ", "바이오"),
-    ("086520", "에코프로", "KOSDAQ", "2차전지"),
-    ("247540", "에코프로비엠", "KOSDAQ", "2차전지"),
-    ("028300", "HLB", "KOSDAQ", "바이오"),
-    ("058470", "리노공업", "KOSDAQ", "반도체"),
-    ("214450", "파마리서치", "KOSDAQ", "미용의료"),
-    ("214150", "클래시스", "KOSDAQ", "미용의료"),
-    ("257720", "실리콘투", "KOSDAQ", "화장품"),
-    ("000250", "삼천당제약", "KOSDAQ", "바이오"),
-]
-
-KNOWN_SECTOR_MAP = {code: sector for code, _, _, sector in KRX_UNIVERSE}
 
 
-def _fetch_naver_sise_market_sum(market: str, limit: int = 200) -> list[tuple[str, str, str, str, float]]:
-    """네이버 금융 시가총액 순위 페이지(PC)에서 코스피/코스닥 보통주 상위 종목을 안정적으로 수집합니다."""
-    sosok = 0 if market == "KOSPI" else 1
-    items = []
-    seen = set()
-
-    for page in range(1, 9):
-        if len(items) >= limit:
-            break
-        url = f"https://finance.naver.com/sise/sise_market_sum.naver?sosok={sosok}&page={page}"
-        req = urllib.request.Request(
-            url,
-            headers={
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-                "Referer": "https://finance.naver.com/",
-            },
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=8) as resp:
-                html = resp.read().decode("cp949", errors="ignore")
-        except Exception:
-            break
-
-        tr_blocks = re.findall(r"<tr[^>]*>(.*?)</tr>", html, flags=re.S)
-        found_on_page = 0
-        for tr in tr_blocks:
-            m = re.search(r'href="/item/main\.naver\?code=(\d{6})"[^>]*>([^<]+)</a>', tr)
-            if not m:
-                continue
-            code = m.group(1).strip()
-            name = m.group(2).strip()
-            found_on_page += 1
-
-            if code in seen or not name:
-                continue
-            # 보통주만 선별 (우선주·스팩·리츠·ETF 제외)
-            if not code.endswith("0"):
-                continue
-            if any(kw in name.upper() for kw in ("스팩", "SPAC", "리츠", "KODEX", "TIGER", "KBSTAR", "ACE ", "SOL ", "RISE ", "PLUS ", "HANARO", "ETN")):
-                continue
-
-            marcap_tril = 0.0
-            nums = re.findall(r'<td[^>]*class="number"[^>]*>(.*?)</td>', tr, flags=re.S)
-            if len(nums) >= 5:
-                mv_txt = re.sub(r"<[^>]+>", "", nums[4]).replace(",", "").strip()
-                try:
-                    marcap_tril = round(float(mv_txt) / 10000.0, 2)  # 억원 -> 조원
-                except Exception:
-                    marcap_tril = 0.0
-
-            sector = KNOWN_SECTOR_MAP.get(code, market)
-            items.append((code, name, market, sector, marcap_tril))
-            seen.add(code)
-            if len(items) >= limit:
-                break
-
-        if found_on_page == 0:
-            break
-
-    return items
-
-
-def _fetch_naver_top_market(market: str, limit: int = 200) -> list[tuple[str, str, str, str, float]]:
-    """네이버 증권 모바일 시가총액 순위 API(보조 수집원)에서 보통주 상위 종목을 수집합니다."""
-    items = []
-    seen = set()
-    for page in range(1, 10):
-        if len(items) >= limit:
-            break
-        url = f"https://m.stock.naver.com/api/stocks/marketValue/{market}?page={page}&pageSize=50"
-        req = urllib.request.Request(
-            url,
-            headers={
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                "Accept": "application/json, text/plain, */*",
-                "Referer": "https://m.stock.naver.com/",
-            },
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=6) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-        except Exception:
-            break
-
-        stocks = data.get("stocks") or []
-        if not stocks:
-            break
-
-        for s in stocks:
-            code = str(s.get("itemCode", "")).strip().zfill(6)
-            name = str(s.get("stockName", "")).strip()
-            end_type = str(s.get("stockEndType", "stock")).lower()
-            if not code or code in seen or not name:
-                continue
-            if end_type not in ("stock", ""):
-                continue
-            if not (len(code) == 6 and code.isdigit() and code.endswith("0")):
-                continue
-            if "스팩" in name or "SPAC" in name.upper() or "리츠" in name:
-                continue
-
-            mv_raw = str(s.get("marketValue", "0")).replace(",", "").strip()
-            try:
-                marcap_tril = round(float(mv_raw) / 10000.0, 2)
-            except Exception:
-                marcap_tril = 0.0
-
-            sector = KNOWN_SECTOR_MAP.get(code, market)
-            items.append((code, name, market, sector, marcap_tril))
-            seen.add(code)
-            if len(items) >= limit:
-                break
-
-    return items
-
-
-@st.cache_data(ttl=7200, show_spinner=False)
-def get_top400_krx_universe(refresh_slot: str = "") -> tuple[list[tuple[str, str, str, str, float]], str]:
-    """코스피 시총 상위 200종목 + 코스닥 시총 상위 200종목(총 400종목)을 추출합니다. (2시간 주기 캐시)"""
-    # 1순위: 네이버 금융 PC 시가총액 순위 페이지 (해외 서버 차단 없이 가장 안정적)
-    kospi_pc = _fetch_naver_sise_market_sum("KOSPI", 200)
-    kosdaq_pc = _fetch_naver_sise_market_sum("KOSDAQ", 200)
-    combined_pc = kospi_pc + kosdaq_pc
-    if len(combined_pc) >= 150:
-        combined_pc.sort(key=lambda x: x[4], reverse=True)
-        return combined_pc, "네이버 시총 순위"
-
-    # 2순위: 네이버 증권 모바일 시가총액 API
-    kospi_naver = _fetch_naver_top_market("KOSPI", 200)
-    kosdaq_naver = _fetch_naver_top_market("KOSDAQ", 200)
-    combined_naver = kospi_naver + kosdaq_naver
-    if len(combined_naver) >= 150:
-        combined_naver.sort(key=lambda x: x[4], reverse=True)
-        return combined_naver, "네이버 모바일 API"
-
-    # 3순위: FinanceDataReader KRX 전체 목록 (로컬 PC 등 KRX 직접 접근 가능 환경)
+def _clean_kiwoom_num(val, default=0.0) -> float:
+    """키움 REST API 응답 숫자(+, - 부호 및 콤마 포함 문자열)를 실수로 변환합니다."""
+    s = str(val or "").replace(",", "").replace("+", "").strip()
     try:
-        listing = fdr.StockListing("KRX")
-        if listing is None or listing.empty:
-            raise ValueError("Empty KRX listing")
-
-        code_col = "Code" if "Code" in listing.columns else "Symbol"
-        listing = listing.copy()
-        listing["Market"] = listing["Market"].replace({"KOSDAQ GLOBAL": "KOSDAQ"})
-        listing = listing[listing["Market"].isin(["KOSPI", "KOSDAQ"])]
-        listing[code_col] = listing[code_col].astype(str).str.zfill(6)
-        listing["Name"] = listing["Name"].astype(str)
-        listing["Marcap"] = pd.to_numeric(listing.get("Marcap", 0), errors="coerce").fillna(0.0)
-
-        # 보통주만 선별 (우선주·스팩 제외)
-        is_common = (
-            listing[code_col].str.match(r"^\d{5}0$")
-            & ~listing["Name"].str.contains("스팩|SPAC", case=False, na=False)
-        )
-        listing = listing[is_common]
-
-        # 업종(섹터) 매핑 (실패 시 기본 맵 사용)
-        sector_map = dict(KNOWN_SECTOR_MAP)
-        try:
-            desc = fdr.StockListing("KRX-DESC")
-            if desc is not None and not desc.empty and "Sector" in desc.columns:
-                d_code = "Code" if "Code" in desc.columns else "Symbol"
-                for _, r in desc[[d_code, "Sector"]].dropna().iterrows():
-                    c_str = str(r[d_code]).zfill(6)
-                    if c_str not in sector_map and str(r["Sector"]).strip():
-                        sector_map[c_str] = str(r["Sector"]).strip()
-        except Exception:
-            pass
-
-        kospi_top = listing[listing["Market"] == "KOSPI"].sort_values("Marcap", ascending=False).head(200)
-        kosdaq_top = listing[listing["Market"] == "KOSDAQ"].sort_values("Marcap", ascending=False).head(200)
-        combined = pd.concat([kospi_top, kosdaq_top], ignore_index=True).sort_values("Marcap", ascending=False)
-
-        out = []
-        for _, r in combined.iterrows():
-            code = r[code_col]
-            name = r["Name"]
-            market = r["Market"]
-            sector = sector_map.get(code, market)
-            marcap_tril = round(float(r["Marcap"]) / 1e12, 2)
-            out.append((code, name, market, sector, marcap_tril))
-
-        if len(out) >= 50:
-            return out, "KRX 전체 목록"
+        return abs(float(s)) if s else default
     except Exception:
-        pass
-
-    return [(c, n, m, s, 0.0) for c, n, m, s in KRX_UNIVERSE], "기본 40종목(대체)"
+        return default
 
 
-# -----------------------------------------------------------------------------
-# 3. 실제 KRX 지수 및 종목 데이터 수집 (1시간 캐시)
-# -----------------------------------------------------------------------------
+def get_kiwoom_config() -> tuple[str, str, str]:
+    """세션 입력값 또는 Streamlit Secrets에서 키움 REST API 설정(AppKey, SecretKey, 환경)을 가져옵니다."""
+    s_app = str(st.session_state.get("kw_appkey", "")).strip()
+    s_sec = str(st.session_state.get("kw_secretkey", "")).strip()
+    s_env = str(st.session_state.get("kw_env", "")).strip()
+
+    try:
+        sec_app = str(st.secrets.get("KIWOOM_APP_KEY", "")).strip()
+        sec_sec = str(st.secrets.get("KIWOOM_SECRET_KEY", "")).strip()
+        sec_env = str(st.secrets.get("KIWOOM_ENV", "mock")).strip().lower()
+    except Exception:
+        sec_app, sec_sec, sec_env = "", "", "mock"
+
+    appkey = s_app or sec_app
+    secretkey = s_sec or sec_sec
+    env = s_env if s_env in ("real", "mock") else (sec_env if sec_env in ("real", "mock") else "mock")
+    return appkey, secretkey, env
+
+
+@st.cache_data(ttl=21600, show_spinner=False)
+def kiwoom_issue_token(appkey: str, secretkey: str, env: str = "mock") -> tuple[str, str]:
+    """키움증권 공식 REST API OAuth2 접근토큰을 발급받습니다. (6시간 캐시)"""
+    if not appkey or not secretkey:
+        return "", "AppKey와 SecretKey를 먼저 입력해 주세요."
+
+    base_url = KIWOOM_DOMAINS.get(env, KIWOOM_DOMAINS["mock"])
+    url = f"{base_url}/oauth2/token"
+    payload = json.dumps({
+        "grant_type": "client_credentials",
+        "appkey": appkey,
+        "secretkey": secretkey,
+    }).encode("utf-8")
+
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        method="POST",
+        headers={
+            "Content-Type": "application/json;charset=UTF-8",
+            "Accept": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        token = str(data.get("token") or data.get("access_token") or "").strip()
+        if token:
+            return token, ""
+        msg = data.get("return_msg") or data.get("message") or str(data)
+        return "", f"토큰 발급 실패: {msg}"
+    except Exception as exc:
+        return "", f"키움 서버 연결 오류: {exc}"
+
+
+def kiwoom_fetch_stock_info(code: str, token: str, env: str = "mock") -> tuple[dict | None, str]:
+    """키움 REST API 주식기본정보요청(ka10001)으로 현재가·종목명·등락률을 조회합니다."""
+    base_url = KIWOOM_DOMAINS.get(env, KIWOOM_DOMAINS["mock"])
+    url = f"{base_url}/api/dostk/stkinfo"
+    payload = json.dumps({"stk_cd": code}).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        method="POST",
+        headers={
+            "Content-Type": "application/json;charset=UTF-8",
+            "authorization": f"Bearer {token}",
+            "api-id": "ka10001",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if str(data.get("return_code", "0")) not in ("0", ""):
+            return None, str(data.get("return_msg", "조회 오류"))
+        return data, ""
+    except Exception as exc:
+        return None, str(exc)
+
+
+def kiwoom_fetch_daily_chart(code: str, token: str, env: str = "mock") -> pd.DataFrame | None:
+    """키움 REST API 주식일봉차트조회(ka10081)로 종목 일봉(OHLCV)을 DataFrame으로 반환합니다."""
+    base_url = KIWOOM_DOMAINS.get(env, KIWOOM_DOMAINS["mock"])
+    url = f"{base_url}/api/dostk/chart"
+    base_dt = datetime.now(KST).strftime("%Y%m%d")
+    payload = json.dumps({
+        "stk_cd": code,
+        "base_dt": base_dt,
+        "upd_stkpc_tp": "1",
+    }).encode("utf-8")
+
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        method="POST",
+        headers={
+            "Content-Type": "application/json;charset=UTF-8",
+            "authorization": f"Bearer {token}",
+            "api-id": "ka10081",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        rows = data.get("stk_dt_pole_chart_qry") or []
+        if not rows:
+            return None
+
+        parsed = []
+        for r in rows:
+            dt_str = str(r.get("dt", "")).strip()
+            if len(dt_str) != 8:
+                continue
+            parsed.append({
+                "Date": pd.to_datetime(dt_str, format="%Y%m%d"),
+                "Open": _clean_kiwoom_num(r.get("open_pric")),
+                "High": _clean_kiwoom_num(r.get("high_pric")),
+                "Low": _clean_kiwoom_num(r.get("low_pric")),
+                "Close": _clean_kiwoom_num(r.get("cur_prc")),
+                "Volume": _clean_kiwoom_num(r.get("trde_qty")),
+            })
+        if len(parsed) < 60:
+            return None
+        df = pd.DataFrame(parsed).set_index("Date").sort_index()
+        return df[["Open", "High", "Low", "Close", "Volume"]].dropna()
+    except Exception:
+        return None
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def get_server_outbound_ip() -> str:
+    """키움 REST API IP 등록 참고용으로 현재 서버의 외부 IP를 조회합니다."""
+    try:
+        with urllib.request.urlopen("https://api.ipify.org", timeout=4) as resp:
+            return resp.read().decode("utf-8").strip()
+    except Exception:
+        return "조회 불가"
+
+
 def classify_daily_regimes(df: pd.DataFrame) -> pd.DataFrame:
     """일별 이동평균선 위치와 추세를 기반으로 6단계 시장 국면을 분류합니다."""
     d = df.copy()
@@ -801,38 +563,61 @@ def load_futures_data(refresh_slot: str = "") -> dict:
 
 
 @st.cache_data(ttl=7200, show_spinner=False)
-def load_krx_universe_data(refresh_slot: str = "") -> tuple[dict, pd.DataFrame, pd.Series, str]:
+def load_krx_universe_data(
+    refresh_slot: str = "",
+    use_kiwoom: bool = False,
+    kw_token: str = "",
+    kw_env: str = "mock",
+) -> tuple[dict, pd.DataFrame, pd.Series, str]:
     """코스피 200 + 코스닥 200(총 400종목)의 실제 일봉 데이터를 2시간마다 1회 병렬 수집하고 지표를 계산합니다."""
     universe_items, source_label = get_top400_krx_universe(refresh_slot)
     start = (datetime.now(KST) - timedelta(days=460)).strftime("%Y-%m-%d")
+    kiwoom_active = bool(use_kiwoom and kw_token)
+    kiwoom_hit_cnt = 0
 
     def fetch_one(item):
+        nonlocal kiwoom_hit_cnt
         code, name, market, sector, marcap_tril = item
-        for attempt in range(2):
-            try:
-                df = fdr.DataReader(code, start)
-                if df is None or len(df) < 60:
-                    return None
-                df = df[["Open", "High", "Low", "Close", "Volume"]].dropna()
-                df["EMA10"] = df["Close"].ewm(span=10, adjust=False).mean()
-                df["EMA20"] = df["Close"].ewm(span=20, adjust=False).mean()
-                df["SMA50"] = df["Close"].rolling(50).mean()
-                df["SMA150"] = df["Close"].rolling(150).mean()
-                df["SMA200"] = df["Close"].rolling(200).mean()
-                df["Above50"] = (df["Close"] > df["SMA50"]).astype(float)
-                return code, name, market, sector, marcap_tril, df
-            except Exception:
-                if attempt == 0:
-                    time.sleep(0.25)
-                else:
-                    return None
+        df = None
+
+        # 키움 공식 REST API 사용 활성화 시 ka10081 일봉 우선 조회
+        if kiwoom_active:
+            df = kiwoom_fetch_daily_chart(code, kw_token, kw_env)
+            if df is not None and len(df) >= 60:
+                kiwoom_hit_cnt += 1
+            else:
+                df = None
+
+        # 미연결 또는 일시 오류 시 기본 일봉 수집으로 안전 대체
+        if df is None:
+            for attempt in range(2):
+                try:
+                    raw = fdr.DataReader(code, start)
+                    if raw is not None and len(raw) >= 60:
+                        df = raw[["Open", "High", "Low", "Close", "Volume"]].dropna()
+                        break
+                except Exception:
+                    if attempt == 0:
+                        time.sleep(0.25)
+
+        if df is None or len(df) < 60:
+            return None
+
+        df["EMA10"] = df["Close"].ewm(span=10, adjust=False).mean()
+        df["EMA20"] = df["Close"].ewm(span=20, adjust=False).mean()
+        df["SMA50"] = df["Close"].rolling(50).mean()
+        df["SMA150"] = df["Close"].rolling(150).mean()
+        df["SMA200"] = df["Close"].rolling(200).mean()
+        df["Above50"] = (df["Close"] > df["SMA50"]).astype(float)
+        return code, name, market, sector, marcap_tril, df
 
     hist_map = {}
     rows = []
     above50_list = []
 
-    # 네이버 차트 서버 속도 제한 방지를 위해 안정적인 12스레드 병렬 수집 적용
-    with ThreadPoolExecutor(max_workers=12) as ex:
+    # 키움 API 초당 호출 제한 고려(4스레드) / 기본 수집(12스레드)
+    workers = 4 if kiwoom_active else 12
+    with ThreadPoolExecutor(max_workers=workers) as ex:
         results = list(ex.map(fetch_one, universe_items))
 
     for res in results:
@@ -911,34 +696,77 @@ def load_krx_universe_data(refresh_slot: str = "") -> tuple[dict, pd.DataFrame, 
     else:
         breadth_pct = pd.Series(dtype=float)
 
+    if kiwoom_active and kiwoom_hit_cnt > 0:
+        env_txt = "실전" if kw_env == "real" else "모의"
+        source_label = f"키움 공식 REST API({env_txt}, {kiwoom_hit_cnt}종목)"
+
     return hist_map, summary_df, breadth_pct, source_label
 
 
 # -----------------------------------------------------------------------------
-# 4. 차트 그리기 함수 (국면 타임라인 / 지수 차트 / 브레드스 / 종목 캔들)
+# 6. 사이트 전체 비밀번호 입장 잠금 & 메인 앱 실행
 # -----------------------------------------------------------------------------
-def build_regime_timeline_fig(kospi_df: pd.DataFrame, kosdaq_df: pd.DataFrame, days: int) -> go.Figure:
-    """'국면' 컬러 타임라인 바(코스피 / 코스닥)를 Plotly로 생성합니다."""
-    fig = go.Figure()
+def render_site_login_gate() -> None:
+    """첫 화면 입장 시 비밀번호 인증을 통과해야만 사이트 및 데이터 로딩에 접근할 수 있습니다."""
+    if st.session_state.get("site_authenticated", False):
+        return
 
-    for row_idx, (label, df) in enumerate([("코스닥", kosdaq_df), ("코스피", kospi_df)]):
-        if df.empty:
-            continue
-        sub = df.tail(days)
-        dates = sub.index
-        regimes = sub["Regime"].tolist()
-        colors = [REGIME_COLORS.get(r, "#cbd5e1") for r in regimes]
+    st.markdown(
+        """
+        <div style="max-width:420px; margin:72px auto 16px auto; padding:28px 26px 20px 26px;
+                    background:#f8f9fb; border:1px solid #e5e8eb; border-radius:18px; text-align:center;">
+          <div style="font-size:2rem; margin-bottom:6px;">🔐</div>
+          <div style="font-size:1.45rem; font-weight:800; color:#191f28; letter-spacing:-0.4px;">
+            바코드 지그미니!!
+          </div>
+          <div style="font-size:0.88rem; color:#6b7280; margin-top:6px;">
+            개인 전용 KRX 시장분석 &amp; 스크리너입니다.<br/>입장 비밀번호를 입력해 주세요.
+          </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
-        fig.add_trace(
-            go.Bar(
-                x=dates,
-                y=[0.75] * len(dates),
-                base=[row_idx] * len(dates),
-                marker=dict(color=colors, line=dict(width=0)),
-                hovertemplate=f"<b>{label}</b><br>%{{x|%Y-%m-%d}}<br>국면: %{{customdata}}<extra></extra>",
-                customdata=regimes,
-                showlegend=False,
-            )
+    _, mid_col, _ = st.columns([1.2, 1.4, 1.2])
+    with mid_col:
+        with st.form("site_login_form", clear_on_submit=False):
+            pw_try = st.text_input("입장 비밀번호", type="password", placeholder="비밀번호를 입력하세요")
+            submitted = st.form_submit_button("🔓 입장하기", type="primary", use_container_width=True)
+            if submitted:
+                if pw_try == get_admin_password():
+                    st.session_state["site_authenticated"] = True
+                    st.session_state["is_unlocked"] = True
+                    st.rerun()
+                else:
+                    st.error("비밀번호가 일치하지 않습니다.")
+
+    st.stop()
+
+
+render_site_login_gate()
+inject_mobile_slider_longpress_guard()
+
+if "kw_use_api" not in st.session_state:
+    app_k, sec_k, _ = get_kiwoom_config()
+    st.session_state["kw_use_api"] = bool(app_k and sec_k)
+
+kw_appkey, kw_secretkey, kw_env = get_kiwoom_config()
+kw_token = ""
+kw_token_err = ""
+if st.session_state.get("kw_use_api", False) and kw_appkey and kw_secretkey:
+    kw_token, kw_token_err = kiwoom_issue_token(kw_appkey, kw_secretkey, kw_env)
+
+idx_refresh_slot, univ_refresh_slot = get_refresh_slots()
+
+with st.spinner("KRX 실제 지수·선물 및 코스피 200 + 코스닥 200(총 400종목) 데이터를 불러오는 중입니다... (최초 1회 약 25~40초 소요)"):
+    idx_data = load_index_data(idx_refresh_slot)
+    fut_data = load_futures_data(idx_refresh_slot)
+    hist_map, universe_df, breadth_pct, universe_source = load_krx_universe_data(
+        univ_refresh_slot,
+        use_kiwoom=bool(st.session_state.get("kw_use_api", False) and kw_token),
+        kw_token=kw_token,
+        kw_env=kw_env,
+    )
         )
 
     fig.update_layout(
@@ -1471,11 +1299,11 @@ for col, v_name in zip(nav_cols[1:6], views):
         st.session_state["view"] = v_name
         st.rerun()
 
-# 🔒 잠금 / 개인 연구 탭 버튼
+# 🔒 잠금 / 키움 API 설정 & 개인 연구 탭 버튼
 with nav_cols[6]:
-    lock_label = "🔓 연구" if st.session_state["is_unlocked"] else "🔒"
+    lock_label = "🔑 설정/API"
     lock_type = "primary" if st.session_state["view"] == "연구" else "secondary"
-    if st.button(lock_label, key="nav_lock", type=lock_type, use_container_width=True, help="비밀번호 잠금 및 개인 연구 노트"):
+    if st.button(lock_label, key="nav_lock", type=lock_type, use_container_width=True, help="키움증권 공식 REST API 연동, 사이트 잠금 및 연구 노트"):
         st.session_state["view"] = "연구"
         st.rerun()
 
@@ -1910,38 +1738,98 @@ elif st.session_state["view"] == "엑셀 내보내기":
 # -----------------------------------------------------------------------------
 # VIEW 6: 🔒 비밀번호 잠금 & 개인 연구 노트
 # -----------------------------------------------------------------------------
+# VIEW 6: 🔑 키움증권 공식 REST API 연동 & 사이트 잠금 · 연구 노트
+# -----------------------------------------------------------------------------
 elif st.session_state["view"] == "연구":
-    st.markdown("#### 🔒 개인 연구 서재 & 관리자 잠금")
-    if not st.session_state["is_unlocked"]:
-        st.info("개인 매매 일지와 비공개 전략 연구 노트를 보려면 비밀번호를 입력하세요.")
-        pw_col1, pw_col2 = st.columns([2, 1])
-        with pw_col1:
-            pw_input = st.text_input("관리자 비밀번호", type="password", placeholder="비밀번호 입력")
-        with pw_col2:
-            st.write("")
-            st.write("")
-            if st.button("🔓 잠금 해제", type="primary", use_container_width=True):
-                if pw_input == get_admin_password():
-                    st.session_state["is_unlocked"] = True
-                    st.success("잠금이 해제되었습니다.")
-                    st.rerun()
-                else:
-                    st.error("비밀번호가 일치하지 않습니다.")
-    else:
-        top_r1, top_r2 = st.columns([4, 1])
-        with top_r1:
-            st.success("🔓 관리자 인증 완료 — 나만의 전략 연구 노트 및 데이터 캐시 제어")
-        with top_r2:
-            if st.button("🔒 다시 잠그기", use_container_width=True):
-                st.session_state["is_unlocked"] = False
-                st.rerun()
-
-        st.markdown("##### 📝 나만의 시장 복기 & 매매 원칙 메모")
-        memo_val = st.text_area("메모 내용", value=st.session_state["research_memo"], height=180, label_visibility="collapsed")
-        st.session_state["research_memo"] = memo_val
-
-        st.markdown("##### ⚡ KRX 데이터 캐시 즉시 새로고침")
-        if st.button("🔄 서버 캐시 비우고 최신 KRX 데이터 다시 받기"):
-            st.cache_data.clear()
-            st.success("캐시를 초기화했습니다. 최신 KRX 데이터를 다시 불러옵니다.")
+    top_r1, top_r2 = st.columns([3.8, 1.2])
+    with top_r1:
+        st.markdown("#### 🔑 키움증권 공식 REST API 연동 & 사이트 관리")
+    with top_r2:
+        if st.button("🔒 사이트 잠그기 (로그아웃)", use_container_width=True):
+            st.session_state["site_authenticated"] = False
+            st.session_state["is_unlocked"] = False
             st.rerun()
+
+    st.markdown("##### 🏦 키움증권 공식 REST API (`openapi.kiwoom.com`) 연결 설정")
+    st.caption(
+        "키움증권 REST API 포털에서 발급받은 **AppKey / SecretKey**를 연결하면 공식 API(`ka10001` 현재가, `ka10081` 일봉 차트)로 종목 데이터를 조회할 수 있습니다."
+    )
+
+    cur_app, cur_sec, cur_env = get_kiwoom_config()
+    k1, k2, k3 = st.columns([1.2, 1.9, 1.9])
+    with k1:
+        env_choice = st.radio(
+            "서버 환경",
+            ["mock", "real"],
+            index=0 if cur_env == "mock" else 1,
+            format_func=lambda x: "모의투자 (mockapi)" if x == "mock" else "실전투자 (api)",
+            horizontal=True,
+        )
+    with k2:
+        in_appkey = st.text_input("AppKey", value=cur_app, type="password", placeholder="키움 REST AppKey 입력")
+    with k3:
+        in_secretkey = st.text_input("SecretKey", value=cur_sec, type="password", placeholder="키움 REST SecretKey 입력")
+
+    kb1, kb2, kb3 = st.columns([1.4, 1.5, 1.6])
+    with kb1:
+        use_kw_chk = st.checkbox(
+            "키움 API를 일봉 조회 1순위로 사용",
+            value=st.session_state.get("kw_use_api", False),
+            help="체크 시 종목 일봉(ka10081)을 키움 공식 API로 우선 조회하고, 오류 시 기본 수집으로 자동 대체합니다.",
+        )
+    with kb2:
+        if st.button("💾 설정 저장 및 적용", type="primary", use_container_width=True):
+            st.session_state["kw_env"] = env_choice
+            st.session_state["kw_appkey"] = in_appkey.strip()
+            st.session_state["kw_secretkey"] = in_secretkey.strip()
+            st.session_state["kw_use_api"] = use_kw_chk
+            kiwoom_issue_token.clear()
+            st.cache_data.clear()
+            st.success("키움 API 설정이 저장되었습니다. 데이터를 다시 불러옵니다.")
+            st.rerun()
+    with kb3:
+        if st.button("🔌 연결 테스트 (토큰 & 삼성전자 조회)", use_container_width=True):
+            test_token, test_err = kiwoom_issue_token(in_appkey.strip(), in_secretkey.strip(), env_choice)
+            if not test_token:
+                st.error(test_err)
+            else:
+                info, info_err = kiwoom_fetch_stock_info("005930", test_token, env_choice)
+                if info:
+                    stk_nm = info.get("stk_nm", "삼성전자")
+                    cur_prc = int(_clean_kiwoom_num(info.get("cur_prc")))
+                    flu_rt = info.get("flu_rt", "0")
+                    st.success(f"키움 공식 REST API 연결 성공! [{stk_nm}] 현재가: {cur_prc:,}원 ({flu_rt}%)")
+                else:
+                    st.warning(f"토큰 발급은 성공했으나 현재가 조회 실패: {info_err}")
+
+    if kw_token:
+        st.success(f"✅ 키움 공식 REST API 토큰 활성화됨 ({'실전투자' if kw_env == 'real' else '모의투자'} 서버)")
+    elif kw_token_err:
+        st.warning(f"⚠️ 키움 API 연결 대기 중: {kw_token_err}")
+
+    with st.expander("📖 키움증권 공식 REST API 발급 및 Streamlit Secrets 영구 저장 방법"):
+        server_ip = get_server_outbound_ip()
+        st.markdown(
+            f"""
+            1. **[키움증권 REST API 포털(openapi.kiwoom.com)](https://openapi.kiwoom.com)** 로그인 → **모의투자 또는 실전투자 신청** → **AppKey / SecretKey 발급**
+            2. **IP 등록 안내**: 키움 REST API는 접속 IP 등록이 필요합니다. 현재 이 사이트 서버의 외부 IP는 **`{server_ip}`** 입니다. *(Streamlit 무료 클라우드는 재시작 시 IP가 바뀔 수 있으므로, 고정 IP가 필요하면 로컬 PC 실행이나 고정 IP 서버를 권장합니다.)*
+            3. **매번 입력하지 않고 영구 저장하기**: Streamlit Cloud 우측 하단 **`Manage app`** → **`⋮`** → **`Settings`** → **`Secrets`**에 아래 내용을 입력하고 저장하세요.
+            ```toml
+            ADMIN_PASSWORD = "원하는_입장_비밀번호"
+            KIWOOM_ENV = "mock"          # 실전투자 시 "real"
+            KIWOOM_APP_KEY = "발급받은_앱키"
+            KIWOOM_SECRET_KEY = "발급받은_시크릿키"
+            ```
+            """
+        )
+
+    st.markdown("<hr style='margin: 16px 0; border-color: #eceff3;'/>", unsafe_allow_html=True)
+    st.markdown("##### 📝 나만의 시장 복기 & 매매 원칙 메모")
+    memo_val = st.text_area("메모 내용", value=st.session_state["research_memo"], height=160, label_visibility="collapsed")
+    st.session_state["research_memo"] = memo_val
+
+    st.markdown("##### ⚡ KRX 데이터 캐시 즉시 새로고침")
+    if st.button("🔄 서버 캐시 비우고 최신 KRX 데이터 다시 받기"):
+        st.cache_data.clear()
+        st.success("캐시를 초기화했습니다. 최신 KRX 데이터를 다시 불러옵니다.")
+        st.rerun()
