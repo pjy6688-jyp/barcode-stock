@@ -155,7 +155,11 @@ st.markdown(
         pointer-events: none !important;
     }
     /* 모바일에서 세로 스크롤 보호 및 더블탭 시 브라우저 전체 확대 방지 */
-    .js-plotly-plot, .js-plotly-plot .plotly, .js-plotly-plot .svg-container {
+    .js-plotly-plot,
+    .js-plotly-plot .plotly,
+    .js-plotly-plot .svg-container,
+    .js-plotly-plot .draglayer,
+    .js-plotly-plot .nsewdrag {
         touch-action: pan-y manipulation !important;
     }
     </style>
@@ -1322,10 +1326,6 @@ elif st.session_state["view"] == "스크리너":
                 )
                 with m_cols[idx_m % 2]:
                     render_chart(build_stock_candle_chart(hist_map[code], m_title, 120))
-                    st.plotly_chart(
-                        build_stock_candle_chart(hist_map[code], m_title, 120),
-                        use_container_width=True,
-                    )
 
 # -----------------------------------------------------------------------------
 # VIEW 3: 차트북 (상위 주도주 2열 멀티 차트)
