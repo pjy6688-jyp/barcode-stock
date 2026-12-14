@@ -157,17 +157,18 @@ st.markdown(
     }
     /* 모바일에서 세로 스크롤 보호 및 더블탭 시 브라우저 전체 확대 방지 */
     .js-plotly-plot,
-    .js-plotly-plot .plotly,
-    .js-plotly-plot .svg-container,
-    .js-plotly-plot .draglayer,
-    .js-plotly-plot .nsewdrag {
-        touch-action: pan-y manipulation !important;
-    }
-    /* 모바일 슬라이더 스크롤 보호 및 0.3초 길게 누르기 활성화 시각 표시 */
-    [data-testid="stSlider"] {
+    .js-plotly-plot * {
         touch-action: pan-y !important;
     }
-    [data-testid="stSlider"].lp-slider-active {
+    /* 모바일 슬라이더 내부(BaseWeb)의 touch-action: none을 덮어써 세로 스크롤 정상 허용 */
+    [data-testid="stSlider"],
+    [data-testid="stSlider"] *,
+    [data-baseweb="slider"],
+    [data-baseweb="slider"] * {
+        touch-action: pan-y !important;
+    }
+    [data-testid="stSlider"].lp-slider-active,
+    [data-testid="stSlider"].lp-slider-active * {
         touch-action: none !important;
     }
     [data-testid="stSlider"].lp-slider-active [role="slider"] {
@@ -1059,18 +1060,18 @@ def render_chart(fig: go.Figure) -> None:
 
 
 def inject_mobile_slider_longpress_guard() -> None:
-    """모바일 터치 시 슬라이더 점을 0.3초 이상 길게 누를 때만 움직이도록 보호합니다."""
+    """모바일 터치 시 슬라이더 위에서도 세로 스크롤을 허용하고, 0.3초 이상 길게 누를 때만 움직이게 보호합니다."""
     components.html(
         """
         <script>
         (function() {
             try {
                 const doc = window.parent.document;
-                if (!doc || doc.__mystockSliderLongPressBound) return;
-                doc.__mystockSliderLongPressBound = true;
+                if (!doc || doc.__mystockSliderLongPressBoundV2) return;
+                doc.__mystockSliderLongPressBoundV2 = true;
 
                 const HOLD_MS = 300;
-                const MOVE_LIMIT = 10;
+                const MOVE_LIMIT = 8;
                 let timer = null;
                 let activeSlider = null;
                 let unlockedSlider = null;
@@ -1147,7 +1148,7 @@ def inject_mobile_slider_longpress_guard() -> None:
                     const slider = e.target && e.target.closest ? e.target.closest('[data-testid="stSlider"]') : null;
                     if (!slider || slider.__lpUnlocked) return;
 
-                    // 즉시 이동 차단 (세로 스크롤이 막히지 않도록 preventDefault는 호출하지 않음)
+                    // BaseWeb의 즉시 반응만 차단하고 브라우저 기본 세로 스크롤(pan-y)은 그대로 통과
                     e.stopImmediatePropagation();
                     lastBlockedTouchTs = Date.now();
                     clearHold();
@@ -1196,7 +1197,7 @@ def inject_mobile_slider_longpress_guard() -> None:
                 doc.addEventListener('touchend', onTouchFinish, { capture: true, passive: true });
                 doc.addEventListener('touchcancel', onTouchFinish, { capture: true, passive: true });
 
-                ['pointerdown', 'mousedown', 'click'].forEach(function(evtName) {
+                ['pointerdown', 'pointermove', 'mousedown', 'click'].forEach(function(evtName) {
                     doc.addEventListener(evtName, function(e) {
                         const slider = e.target && e.target.closest ? e.target.closest('[data-testid="stSlider"]') : null;
                         if (!slider || slider.__lpUnlocked) return;
