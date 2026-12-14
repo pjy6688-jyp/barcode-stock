@@ -27,6 +27,7 @@ import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import streamlit as st
+import streamlit.components.v1 as components
 
 # 개인 블로그 주소 및 관리자 잠금 비밀번호 (Streamlit Secrets 설정 시 우선 적용)
 BLOG_URL = "https://blog.naver.com/pjy6688"
@@ -161,6 +162,18 @@ st.markdown(
     .js-plotly-plot .draglayer,
     .js-plotly-plot .nsewdrag {
         touch-action: pan-y manipulation !important;
+    }
+    /* 모바일 슬라이더 스크롤 보호 및 0.3초 길게 누르기 활성화 시각 표시 */
+    [data-testid="stSlider"] {
+        touch-action: pan-y !important;
+    }
+    [data-testid="stSlider"].lp-slider-active {
+        touch-action: none !important;
+    }
+    [data-testid="stSlider"].lp-slider-active [role="slider"] {
+        box-shadow: 0 0 0 6px rgba(225, 29, 72, 0.28) !important;
+        transform: scale(1.22);
+        transition: transform 0.12s ease, box-shadow 0.12s ease;
     }
     </style>
     """,
@@ -1045,9 +1058,166 @@ def render_chart(fig: go.Figure) -> None:
     st.plotly_chart(fig, use_container_width=True, config=config)
 
 
+def inject_mobile_slider_longpress_guard() -> None:
+    """모바일 터치 시 슬라이더 점을 0.3초 이상 길게 누를 때만 움직이도록 보호합니다."""
+    components.html(
+        """
+        <script>
+        (function() {
+            try {
+                const doc = window.parent.document;
+                if (!doc || doc.__mystockSliderLongPressBound) return;
+                doc.__mystockSliderLongPressBound = true;
+
+                const HOLD_MS = 300;
+                const MOVE_LIMIT = 10;
+                let timer = null;
+                let activeSlider = null;
+                let unlockedSlider = null;
+                let startX = 0, startY = 0;
+                let curX = 0, curY = 0;
+                let lastBlockedTouchTs = 0;
+
+                function clearHold() {
+                    if (timer) {
+                        clearTimeout(timer);
+                        timer = null;
+                    }
+                    activeSlider = null;
+                }
+
+                function releaseUnlock() {
+                    if (unlockedSlider) {
+                        unlockedSlider.classList.remove('lp-slider-active');
+                        unlockedSlider.__lpUnlocked = false;
+                        unlockedSlider = null;
+                    }
+                }
+
+                function dispatchUnlockEvent(target, x, y) {
+                    try {
+                        if (typeof window.parent.Touch === 'function' && typeof window.parent.TouchEvent === 'function') {
+                            const touchObj = new window.parent.Touch({
+                                identifier: Date.now(),
+                                target: target,
+                                clientX: x,
+                                clientY: y,
+                                pageX: x + window.parent.scrollX,
+                                pageY: y + window.parent.scrollY,
+                                radiusX: 2.5,
+                                radiusY: 2.5,
+                                rotationAngle: 0,
+                                force: 1
+                            });
+                            const te = new window.parent.TouchEvent('touchstart', {
+                                cancelable: true,
+                                bubbles: true,
+                                touches: [touchObj],
+                                targetTouches: [touchObj],
+                                changedTouches: [touchObj]
+                            });
+                            target.dispatchEvent(te);
+                        }
+                    } catch (err) {}
+                    try {
+                        const pe = new window.parent.PointerEvent('pointerdown', {
+                            bubbles: true,
+                            cancelable: true,
+                            pointerType: 'touch',
+                            isPrimary: true,
+                            clientX: x,
+                            clientY: y,
+                            buttons: 1
+                        });
+                        target.dispatchEvent(pe);
+                    } catch (err) {}
+                    try {
+                        const me = new window.parent.MouseEvent('mousedown', {
+                            bubbles: true,
+                            cancelable: true,
+                            clientX: x,
+                            clientY: y,
+                            buttons: 1
+                        });
+                        target.dispatchEvent(me);
+                    } catch (err) {}
+                }
+
+                doc.addEventListener('touchstart', function(e) {
+                    const slider = e.target && e.target.closest ? e.target.closest('[data-testid="stSlider"]') : null;
+                    if (!slider || slider.__lpUnlocked) return;
+
+                    // 즉시 이동 차단 (세로 스크롤이 막히지 않도록 preventDefault는 호출하지 않음)
+                    e.stopImmediatePropagation();
+                    lastBlockedTouchTs = Date.now();
+                    clearHold();
+
+                    const t = e.touches && e.touches[0];
+                    if (!t) return;
+                    activeSlider = slider;
+                    startX = curX = t.clientX;
+                    startY = curY = t.clientY;
+                    const origTarget = e.target;
+
+                    timer = setTimeout(function() {
+                        if (!activeSlider) return;
+                        unlockedSlider = activeSlider;
+                        unlockedSlider.__lpUnlocked = true;
+                        unlockedSlider.classList.add('lp-slider-active');
+                        if (window.parent.navigator && window.parent.navigator.vibrate) {
+                            try { window.parent.navigator.vibrate(25); } catch (err) {}
+                        }
+                        dispatchUnlockEvent(origTarget, curX, curY);
+                        timer = null;
+                    }, HOLD_MS);
+                }, { capture: true, passive: true });
+
+                doc.addEventListener('touchmove', function(e) {
+                    const slider = e.target && e.target.closest ? e.target.closest('[data-testid="stSlider"]') : null;
+                    if (activeSlider && timer) {
+                        const t = e.touches && e.touches[0];
+                        if (t) {
+                            curX = t.clientX;
+                            curY = t.clientY;
+                            if (Math.hypot(curX - startX, curY - startY) > MOVE_LIMIT) {
+                                clearHold();
+                            }
+                        }
+                    }
+                    if (slider && !slider.__lpUnlocked) {
+                        e.stopImmediatePropagation();
+                    }
+                }, { capture: true, passive: true });
+
+                function onTouchFinish() {
+                    clearHold();
+                    setTimeout(releaseUnlock, 60);
+                }
+                doc.addEventListener('touchend', onTouchFinish, { capture: true, passive: true });
+                doc.addEventListener('touchcancel', onTouchFinish, { capture: true, passive: true });
+
+                ['pointerdown', 'mousedown', 'click'].forEach(function(evtName) {
+                    doc.addEventListener(evtName, function(e) {
+                        const slider = e.target && e.target.closest ? e.target.closest('[data-testid="stSlider"]') : null;
+                        if (!slider || slider.__lpUnlocked) return;
+                        if (e.pointerType === 'touch' || (Date.now() - lastBlockedTouchTs < 650)) {
+                            e.stopImmediatePropagation();
+                        }
+                    }, { capture: true });
+                });
+            } catch (err) {}
+        })();
+        </script>
+        """,
+        height=0,
+    )
+
+
 # -----------------------------------------------------------------------------
 # 6. 메인 앱 실행 및 내비게이션
 # -----------------------------------------------------------------------------
+inject_mobile_slider_longpress_guard()
+
 with st.spinner("KRX 실제 지수·선물 및 코스피 200 + 코스닥 200(총 400종목) 데이터를 불러오는 중입니다... (최초 1회 약 25~40초 소요)"):
     idx_data = load_index_data()
     fut_data = load_futures_data()
@@ -1384,7 +1554,11 @@ elif st.session_state["view"] == "차트모양 검색기":
 
     with left_sh:
         base_pts = SHAPE_PRESETS[preset_name]
-        st.caption("선택한 차트 패턴 미리보기 (아래 슬라이더로 각 구간 높이를 직접 수정할 수 있습니다)")
+        sh_cap_c1, sh_cap_c2 = st.columns([3.2, 1.3])
+        with sh_cap_c1:
+            st.caption("선택한 차트 패턴 미리보기 · 📱 모바일: 점을 **0.3초 이상 길게 누르면**(붉은 테두리) 움직입니다")
+        with sh_cap_c2:
+            lock_pts = st.checkbox("🔒 높이 완전 잠금", value=False, key="sh_lock_pts")
         pt_cols = st.columns(8)
         new_pts = []
         for idx_p in range(8):
@@ -1397,6 +1571,7 @@ elif st.session_state["view"] == "차트모양 검색기":
                     step=0.05,
                     key=f"sh_pt_{preset_name}_{idx_p}",
                     label_visibility="collapsed",
+                    disabled=lock_pts,
                 )
                 new_pts.append(val_p)
 
