@@ -512,9 +512,15 @@ def count_consecutive_regime(series: pd.Series) -> int:
 def _fetch_naver_index_basic(code: str) -> dict | None:
     """네이버 증권 기본 지수/선물 API에서 실시간 현재가·등락률·거래시각 조회 (실패 시 None)."""
     url = f"https://m.stock.naver.com/api/index/{code}/basic"
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+            "Referer": "https://m.stock.naver.com/",
+        },
+    )
     try:
-        with urllib.request.urlopen(req, timeout=4) as resp:
+        with urllib.request.urlopen(req, timeout=5) as resp:
             data = json.loads(resp.read().decode("utf-8"))
 
         def _parse_num(val, default=0.0):
@@ -548,9 +554,115 @@ def _fetch_naver_index_basic(code: str) -> dict | None:
         return None
 
 
+def _fetch_realtime_kr_index(key: str) -> dict | None:
+    """코스피/코스닥 실시간 지수를 4중 안전망(Polling → PC페이지 → Mobile API → Yahoo)으로 안정 수집합니다."""
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Referer": "https://finance.naver.com/",
+    }
+
+    def _num(val, default=0.0):
+        s = str(val or "").replace(",", "").strip()
+        try:
+            return float(s) if s else default
+        except Exception:
+            return default
+
+    # 1순위: 네이버 실시간 Polling API
+    try:
+        url = f"https://polling.finance.naver.com/api/realtime/domestic/index/{key}"
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        datas = payload.get("datas") or []
+        if datas:
+            d = datas[0]
+            price = _num(d.get("closePrice"), -1.0)
+            if price > 0:
+                local_dt = str(d.get("localTradedAt", "")).strip()
+                return {
+                    "price": price,
+                    "open": _num(d.get("openPrice"), price),
+                    "high": _num(d.get("highPrice"), price),
+                    "low": _num(d.get("lowPrice"), price),
+                    "volume": _num(d.get("accumulatedTradingVolume"), 0.0),
+                    "trade_date": local_dt[:10] if len(local_dt) >= 10 else "",
+                    "trade_time": local_dt[11:16] if len(local_dt) >= 16 else "",
+                }
+    except Exception:
+        pass
+
+    # 2순위: 네이버 금융 PC 지수 페이지 HTML (해외 서버 차단 없음)
+    try:
+        url = f"https://finance.naver.com/sise/sise_index.naver?code={key}"
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            html = resp.read().decode("cp949", errors="ignore")
+        m_now = re.search(r'id="now_value"[^>]*>\s*([0-9,]+\.?\d*)\s*<', html)
+        if m_now:
+            price = _num(m_now.group(1), -1.0)
+            if price > 0:
+                m_high = re.search(r'id="high_value"[^>]*>\s*([0-9,]+\.?\d*)\s*<', html)
+                m_low = re.search(r'id="low_value"[^>]*>\s*([0-9,]+\.?\d*)\s*<', html)
+                m_time = re.search(r'id="time"[^>]*>\s*([^<]+)<', html)
+                t_date, t_time = "", ""
+                if m_time:
+                    t_txt = m_time.group(1).strip()
+                    dm = re.search(r"(\d{4})\.(\d{2})\.(\d{2})", t_txt)
+                    tm = re.search(r"(\d{2}:\d{2})", t_txt)
+                    if dm:
+                        t_date = f"{dm.group(1)}-{dm.group(2)}-{dm.group(3)}"
+                    if tm:
+                        t_time = tm.group(1)
+                return {
+                    "price": price,
+                    "open": price,
+                    "high": _num(m_high.group(1), price) if m_high else price,
+                    "low": _num(m_low.group(1), price) if m_low else price,
+                    "volume": 0.0,
+                    "trade_date": t_date,
+                    "trade_time": t_time,
+                }
+    except Exception:
+        pass
+
+    # 3순위: 네이버 모바일 Basic API
+    basic = _fetch_naver_index_basic(key)
+    if basic:
+        return basic
+
+    # 4순위: Yahoo Finance 실시간 지수 API (^KS11 / ^KQ11)
+    try:
+        y_sym = "%5EKS11" if key == "KOSPI" else "%5EKQ11"
+        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{y_sym}?range=5d&interval=1d"
+        req = urllib.request.Request(url, headers={"User-Agent": headers["User-Agent"]})
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            y_data = json.loads(resp.read().decode("utf-8"))
+        res0 = (y_data.get("chart", {}).get("result") or [None])[0]
+        if res0:
+            meta = res0.get("meta", {})
+            price = _num(meta.get("regularMarketPrice"), -1.0)
+            ts = meta.get("regularMarketTime")
+            if price > 0 and ts:
+                dt_kst = datetime.fromtimestamp(int(ts), tz=KST)
+                return {
+                    "price": price,
+                    "open": _num(meta.get("regularMarketDayLow"), price),
+                    "high": _num(meta.get("regularMarketDayHigh"), price),
+                    "low": _num(meta.get("regularMarketDayLow"), price),
+                    "volume": _num(meta.get("regularMarketVolume"), 0.0),
+                    "trade_date": dt_kst.strftime("%Y-%m-%d"),
+                    "trade_time": dt_kst.strftime("%H:%M"),
+                }
+    except Exception:
+        pass
+
+    return None
+
+
 @st.cache_data(ttl=600, show_spinner=False)
 def load_index_data(refresh_slot: str = "") -> dict:
-    """KOSPI(KS11)와 KOSDAQ(KQ11) 최근 2년 일봉 + 오전 9시 10분 이후 네이버 실시간 지수를 병합합니다."""
+    """KOSPI(KS11)와 KOSDAQ(KQ11) 최근 2년 일봉 + 오전 9시 10분 이후 실시간 지수를 병합합니다."""
     now_kst = datetime.now(KST)
     start = (now_kst - timedelta(days=560)).strftime("%Y-%m-%d")
     is_after_0910 = (now_kst.hour * 60 + now_kst.minute) >= (9 * 60 + 10)
@@ -565,8 +677,8 @@ def load_index_data(refresh_slot: str = "") -> dict:
         except Exception:
             df = pd.DataFrame(columns=["Open", "High", "Low", "Close", "Volume"])
 
-        # 오전 9시 10분 이후(또는 네이버 API에 최신 거래일이 존재하는 경우) 오늘 날짜 및 실시간 지수 반영
-        live = _fetch_naver_index_basic(key)
+        # 오전 9시 10분 이후(또는 최신 거래일 존재 시) 4중 안전망으로 오늘 날짜 및 실시간 지수 반영
+        live = _fetch_realtime_kr_index(key)
         if live and not df.empty:
             t_date_str = live.get("trade_date", "")
             if not t_date_str and is_after_0910 and now_kst.weekday() < 5:
@@ -598,6 +710,7 @@ def load_index_data(refresh_slot: str = "") -> dict:
                         if live["volume"] > 0:
                             df.at[last_ts, "Volume"] = live["volume"]
 
+                    df = df[~df.index.duplicated(keep="last")].sort_index()
                     if live.get("trade_time"):
                         live_times.append(live["trade_time"])
                 except Exception:
