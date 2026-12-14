@@ -154,6 +154,10 @@ st.markdown(
         display: none !important;
         pointer-events: none !important;
     }
+    /* 모바일에서 세로 스크롤 보호 및 더블탭 시 브라우저 전체 확대 방지 */
+    .js-plotly-plot, .js-plotly-plot .plotly, .js-plotly-plot .svg-container {
+        touch-action: pan-y manipulation !important;
+    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -1010,6 +1014,33 @@ def get_admin_password() -> str:
         return DEFAULT_ADMIN_PW
 
 
+def render_chart(fig: go.Figure) -> None:
+    """모바일 터치 오작동 방지(확대 잠금) 및 더블클릭 자동 스케일 초기화가 적용된 차트 출력."""
+    zoom_locked = st.session_state.get("chart_zoom_lock", True)
+    if zoom_locked:
+        fig.update_xaxes(fixedrange=True)
+        fig.update_yaxes(fixedrange=True)
+        fig.update_layout(dragmode=False)
+        config = {
+            "displayModeBar": False,
+            "scrollZoom": False,
+            "doubleClick": "reset+autosize",
+            "doubleClickDelay": 450,
+            "displaylogo": False,
+        }
+    else:
+        fig.update_layout(dragmode="zoom")
+        config = {
+            "displayModeBar": True,
+            "scrollZoom": False,
+            "doubleClick": "reset+autosize",
+            "doubleClickDelay": 450,
+            "displaylogo": False,
+            "modeBarButtonsToRemove": ["lasso2d", "select2d", "toImage"],
+        }
+    st.plotly_chart(fig, use_container_width=True, config=config)
+
+
 # -----------------------------------------------------------------------------
 # 6. 메인 앱 실행 및 내비게이션
 # -----------------------------------------------------------------------------
@@ -1049,6 +1080,8 @@ if "is_unlocked" not in st.session_state:
     st.session_state["is_unlocked"] = False
 if "research_memo" not in st.session_state:
     st.session_state["research_memo"] = "오늘 시장 주도주 및 매매 복기 메모를 자유롭게 기록하세요."
+if "chart_zoom_lock" not in st.session_state:
+    st.session_state["chart_zoom_lock"] = True
 
 nav_cols = st.columns([0.85, 1.15, 0.95, 0.9, 1.4, 1.15, 0.85, 1.75])
 
@@ -1071,6 +1104,14 @@ with nav_cols[6]:
     lock_type = "primary" if st.session_state["view"] == "연구" else "secondary"
     if st.button(lock_label, key="nav_lock", type=lock_type, use_container_width=True, help="비밀번호 잠금 및 개인 연구 노트"):
         st.session_state["view"] = "연구"
+        st.rerun()
+
+# 📱 모바일 차트 확대 잠금 / 허용 전환 버튼
+with nav_cols[7]:
+    z_label = "📱 차트 잠금중" if st.session_state["chart_zoom_lock"] else "🔍 차트 확대허용"
+    z_help = "잠금 시 모바일 스크롤 중 오작동 확대를 막습니다. 확대 허용 시 두 번 터치 또는 🏠 버튼으로 초기화됩니다."
+    if st.button(z_label, key="nav_zoom_lock", type="secondary", use_container_width=True, help=z_help):
+        st.session_state["chart_zoom_lock"] = not st.session_state["chart_zoom_lock"]
         st.rerun()
 
 st.markdown("<hr style='margin: 10px 0 20px 0; border-color: #eceff3;'/>", unsafe_allow_html=True)
@@ -1186,7 +1227,7 @@ if st.session_state["view"] == "시장 상황":
     st.markdown(f'<div class="regime-legend"><strong>국면:</strong> {legend_html}</div>', unsafe_allow_html=True)
 
     # 국면 타임라인 바
-    st.plotly_chart(build_regime_timeline_fig(kospi_df, kosdaq_df, days), use_container_width=True)
+    render_chart(build_regime_timeline_fig(kospi_df, kosdaq_df, days))
 
     # 하단 2컬럼 차트 (지수 추세 / 50SMA 위 종목 %)
     ch1, ch2 = st.columns(2)
@@ -1201,12 +1242,12 @@ if st.session_state["view"] == "시장 상황":
         else:
             df_sel = fut_data.get("KOSDAQ150", {}).get("df", pd.DataFrame())
         if not df_sel.empty:
-            st.plotly_chart(build_index_chart(df_sel, f"{target_idx} 추세 및 이동평균선", days), use_container_width=True)
+            render_chart(build_index_chart(df_sel, f"{target_idx} 추세 및 이동평균선", days))
     with ch2:
         st.write("")
         st.write("")
         if not breadth_pct.empty:
-            st.plotly_chart(build_breadth_chart(breadth_pct, days), use_container_width=True)
+            render_chart(build_breadth_chart(breadth_pct, days))
 
 # -----------------------------------------------------------------------------
 # VIEW 2: 스크리너 (윌리엄 오닐 / 마크 미너비니 / 쿨라메기)
@@ -1263,9 +1304,8 @@ elif st.session_state["view"] == "스크리너":
             pick_name = st.selectbox("차트 상세 보기 종목 선택", scored["종목명"].tolist())
             pick_code = scored.loc[scored["종목명"] == pick_name, "코드"].iloc[0]
             if pick_code in hist_map:
-                st.plotly_chart(
-                    build_stock_candle_chart(hist_map[pick_code], f"{pick_name} ({pick_code}) 일봉 & 이동평균선", 120),
-                    use_container_width=True,
+                render_chart(
+                    build_stock_candle_chart(hist_map[pick_code], f"{pick_name} ({pick_code}) 일봉 & 이동평균선", 120)
                 )
         else:
             multi_n = 6 if chart_view_mode == "상위 6개 모아보기" else 12
@@ -1281,6 +1321,7 @@ elif st.session_state["view"] == "스크리너":
                     f"· 매칭 {r['매칭률(%)']}% · RS {r['RS']}"
                 )
                 with m_cols[idx_m % 2]:
+                    render_chart(build_stock_candle_chart(hist_map[code], m_title, 120))
                     st.plotly_chart(
                         build_stock_candle_chart(hist_map[code], m_title, 120),
                         use_container_width=True,
@@ -1321,7 +1362,7 @@ elif st.session_state["view"] == "차트북":
             continue
         title = f"{r['종목명']} ({code}) · {r['현재가']:,}원 ({r['등락률(%)']:+.2f}%) · RS {r['RS']}"
         with cols[i % 2]:
-            st.plotly_chart(build_stock_candle_chart(hist_map[code], title, 100), use_container_width=True)
+            render_chart(build_stock_candle_chart(hist_map[code], title, 100))
 
 # -----------------------------------------------------------------------------
 # VIEW 4: 차트모양 검색기 (실제 KRX 일봉 데이터 기반 패턴 매칭)
@@ -1378,7 +1419,7 @@ elif st.session_state["view"] == "차트모양 검색기":
             xaxis=dict(title="거래일 진행 (과거 → 오늘)", showgrid=False),
             yaxis=dict(range=[0, 1], showticklabels=False, showgrid=True, gridcolor="#eceff3"),
         )
-        st.plotly_chart(p_fig, use_container_width=True)
+        render_chart(p_fig)
 
     drawn_price = interpolate_pattern(new_pts, period)
     drawn_norm = (drawn_price - drawn_price.min()) / max(1e-9, drawn_price.max() - drawn_price.min())
@@ -1443,9 +1484,8 @@ elif st.session_state["view"] == "차트모양 검색기":
         for idx_t, item in enumerate(today_hits[:6]):
             with t_cols[idx_t % 3]:
                 t_title = f"{item['name']} · 유사도 {item['score']:.0f}% ({item['price']:,}원, {item['pct']:+.2f}%)"
-                st.plotly_chart(
-                    build_shape_match_chart(hist_map[item["code"]], item["start_idx"], period, drawn_norm, t_title, 0),
-                    use_container_width=True,
+                render_chart(
+                    build_shape_match_chart(hist_map[item["code"]], item["start_idx"], period, drawn_norm, t_title, 0)
                 )
 
     if do_hist:
@@ -1465,9 +1505,8 @@ elif st.session_state["view"] == "차트모양 검색기":
             for idx_h, item in enumerate(top_hist):
                 with h_cols[idx_h % 3]:
                     h_title = f"{item['name']} ({item['end_ym']}) · {item['score']:.0f}% · +20일 {item['ret20']:+.1f}%"
-                    st.plotly_chart(
-                        build_shape_match_chart(hist_map[item["code"]], item["start_idx"], period, drawn_norm, h_title, 30),
-                        use_container_width=True,
+                    render_chart(
+                        build_shape_match_chart(hist_map[item["code"]], item["start_idx"], period, drawn_norm, h_title, 30)
                     )
 
 # -----------------------------------------------------------------------------
