@@ -19,7 +19,7 @@ import json
 import re
 import time
 import urllib.request
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -33,6 +33,24 @@ import streamlit.components.v1 as components
 BLOG_URL = "https://blog.naver.com/pjy6688"
 BLOG_LABEL = "blog.naver.com/pjy6688"
 DEFAULT_ADMIN_PW = "1234"  # 배포 후 Streamlit Cloud > Settings > Secrets에 ADMIN_PASSWORD = "원하는비번" 추가 권장
+KST = timezone(timedelta(hours=9))
+
+
+def get_refresh_slots() -> tuple[str, str]:
+    """한국시간(KST) 기준으로 아침 9시 10분 자동 갱신 및 2시간 주기 갱신 슬롯 키를 생성합니다."""
+    now_kst = datetime.now(KST)
+    today_str = now_kst.strftime("%Y-%m-%d")
+    cur_mins = now_kst.hour * 60 + now_kst.minute
+    open_mins = 9 * 60 + 10  # 오전 9시 10분 기준
+
+    if cur_mins < open_mins:
+        return f"{today_str}_pre0910", f"{today_str}_pre0910"
+
+    elapsed = cur_mins - open_mins
+    idx_slot = f"{today_str}_idx_{elapsed // 10}"     # 09:10 즉시 갱신 + 이후 10분마다 실시간 지수 갱신
+    univ_slot = f"{today_str}_univ_{elapsed // 120}"  # 09:10 즉시 갱신 + 이후 2시간(120분)마다 400종목 갱신
+    return idx_slot, univ_slot
+
 
 try:
     import FinanceDataReader as fdr
@@ -357,9 +375,9 @@ def _fetch_naver_top_market(market: str, limit: int = 200) -> list[tuple[str, st
     return items
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
-def get_top400_krx_universe() -> tuple[list[tuple[str, str, str, str, float]], str]:
-    """코스피 시총 상위 200종목 + 코스닥 시총 상위 200종목(총 400종목)을 추출합니다."""
+@st.cache_data(ttl=7200, show_spinner=False)
+def get_top400_krx_universe(refresh_slot: str = "") -> tuple[list[tuple[str, str, str, str, float]], str]:
+    """코스피 시총 상위 200종목 + 코스닥 시총 상위 200종목(총 400종목)을 추출합니다. (2시간 주기 캐시)"""
     # 1순위: 네이버 금융 PC 시가총액 순위 페이지 (해외 서버 차단 없이 가장 안정적)
     kospi_pc = _fetch_naver_sise_market_sum("KOSPI", 200)
     kosdaq_pc = _fetch_naver_sise_market_sum("KOSDAQ", 200)
@@ -491,10 +509,110 @@ def count_consecutive_regime(series: pd.Series) -> int:
     return cnt
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
-def load_index_data() -> dict:
-    """KOSPI(KS11)와 KOSDAQ(KQ11) 최근 2년 실제 일봉 데이터를 불러옵니다."""
-    start = (datetime.now() - timedelta(days=560)).strftime("%Y-%m-%d")
+def _fetch_naver_index_basic(code: str) -> dict | None:
+    """네이버 증권 기본 지수/선물 API에서 실시간 현재가·등락률·거래시각 조회 (실패 시 None)."""
+    url = f"https://m.stock.naver.com/api/index/{code}/basic"
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+
+        def _parse_num(val, default=0.0):
+            s = str(val or "").replace(",", "").strip()
+            try:
+                return float(s) if s else default
+            except Exception:
+                return default
+
+        price = _parse_num(data.get("closePrice"), -1.0)
+        if price <= 0:
+            return None
+
+        local_dt = str(data.get("localTradedAt", "")).strip()
+        trade_date = local_dt[:10] if len(local_dt) >= 10 else ""
+        trade_time = local_dt[11:16] if len(local_dt) >= 16 else ""
+
+        return {
+            "price": price,
+            "open": _parse_num(data.get("openPrice"), price),
+            "high": _parse_num(data.get("highPrice"), price),
+            "low": _parse_num(data.get("lowPrice"), price),
+            "volume": _parse_num(data.get("accumulatedTradingVolume"), 0.0),
+            "diff": _parse_num(data.get("compareToPreviousClosePrice"), 0.0),
+            "pct": _parse_num(data.get("fluctuationsRatio"), 0.0),
+            "trade_date": trade_date,
+            "trade_time": trade_time,
+            "name": data.get("stockName", code),
+        }
+    except Exception:
+        return None
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def load_index_data(refresh_slot: str = "") -> dict:
+    """KOSPI(KS11)와 KOSDAQ(KQ11) 최근 2년 일봉 + 오전 9시 10분 이후 네이버 실시간 지수를 병합합니다."""
+    now_kst = datetime.now(KST)
+    start = (now_kst - timedelta(days=560)).strftime("%Y-%m-%d")
+    is_after_0910 = (now_kst.hour * 60 + now_kst.minute) >= (9 * 60 + 10)
+    out = {}
+    live_times = []
+
+    for key, symbol in [("KOSPI", "KS11"), ("KOSDAQ", "KQ11")]:
+        try:
+            df = fdr.DataReader(symbol, start)
+            df = df[["Open", "High", "Low", "Close", "Volume"]].dropna()
+            df.index = pd.to_datetime(df.index).tz_localize(None)
+        except Exception:
+            df = pd.DataFrame(columns=["Open", "High", "Low", "Close", "Volume"])
+
+        # 오전 9시 10분 이후(또는 네이버 API에 최신 거래일이 존재하는 경우) 오늘 날짜 및 실시간 지수 반영
+        live = _fetch_naver_index_basic(key)
+        if live and not df.empty:
+            t_date_str = live.get("trade_date", "")
+            if not t_date_str and is_after_0910 and now_kst.weekday() < 5:
+                t_date_str = now_kst.strftime("%Y-%m-%d")
+
+            if t_date_str:
+                try:
+                    live_ts = pd.Timestamp(t_date_str)
+                    last_ts = df.index[-1]
+                    if live_ts > last_ts and (is_after_0910 or live_ts.date() < now_kst.date()):
+                        vol_val = live["volume"] if live["volume"] > 0 else float(df["Volume"].iloc[-1])
+                        new_row = pd.DataFrame(
+                            {
+                                "Open": [live["open"] if live["open"] > 0 else live["price"]],
+                                "High": [max(live["high"], live["price"])],
+                                "Low": [min(live["low"], live["price"]) if live["low"] > 0 else live["price"]],
+                                "Close": [live["price"]],
+                                "Volume": [vol_val],
+                            },
+                            index=[live_ts],
+                        )
+                        df = pd.concat([df, new_row])
+                    elif live_ts == last_ts:
+                        df.at[last_ts, "Close"] = live["price"]
+                        if live["high"] > 0:
+                            df.at[last_ts, "High"] = max(float(df.at[last_ts, "High"]), live["high"], live["price"])
+                        if live["low"] > 0:
+                            df.at[last_ts, "Low"] = min(float(df.at[last_ts, "Low"]), live["low"], live["price"])
+                        if live["volume"] > 0:
+                            df.at[last_ts, "Volume"] = live["volume"]
+
+                    if live.get("trade_time"):
+                        live_times.append(live["trade_time"])
+                except Exception:
+                    pass
+
+        out[key] = classify_daily_regimes(df) if not df.empty else pd.DataFrame()
+
+    out["LIVE_TIME"] = live_times[0] if live_times else ""
+    return out
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def load_futures_data(refresh_slot: str = "") -> dict:
+    """코스피200 선물 및 코스닥150 선물 현황(실시간/일봉 및 베이시스)을 불러옵니다."""
+    start = (datetime.now(KST) - timedelta(days=400)).strftime("%Y-%m-%d")
     out = {}
     for key, symbol in [("KOSPI", "KS11"), ("KOSDAQ", "KQ11")]:
         try:
@@ -606,11 +724,11 @@ def load_futures_data() -> dict:
     return out
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
-def load_krx_universe_data() -> tuple[dict, pd.DataFrame, pd.Series, str]:
-    """코스피 200 + 코스닥 200(총 400종목)의 실제 일봉 데이터를 병렬 수집하고 지표 및 50SMA 브레드스를 계산합니다."""
-    universe_items, source_label = get_top400_krx_universe()
-    start = (datetime.now() - timedelta(days=460)).strftime("%Y-%m-%d")
+@st.cache_data(ttl=7200, show_spinner=False)
+def load_krx_universe_data(refresh_slot: str = "") -> tuple[dict, pd.DataFrame, pd.Series, str]:
+    """코스피 200 + 코스닥 200(총 400종목)의 실제 일봉 데이터를 2시간마다 1회 병렬 수집하고 지표를 계산합니다."""
+    universe_items, source_label = get_top400_krx_universe(refresh_slot)
+    start = (datetime.now(KST) - timedelta(days=460)).strftime("%Y-%m-%d")
 
     def fetch_one(item):
         code, name, market, sector, marcap_tril = item
@@ -1219,14 +1337,18 @@ def inject_mobile_slider_longpress_guard() -> None:
 # -----------------------------------------------------------------------------
 inject_mobile_slider_longpress_guard()
 
+idx_refresh_slot, univ_refresh_slot = get_refresh_slots()
+
 with st.spinner("KRX 실제 지수·선물 및 코스피 200 + 코스닥 200(총 400종목) 데이터를 불러오는 중입니다... (최초 1회 약 25~40초 소요)"):
-    idx_data = load_index_data()
-    fut_data = load_futures_data()
-    hist_map, universe_df, breadth_pct, universe_source = load_krx_universe_data()
+    idx_data = load_index_data(idx_refresh_slot)
+    fut_data = load_futures_data(idx_refresh_slot)
+    hist_map, universe_df, breadth_pct, universe_source = load_krx_universe_data(univ_refresh_slot)
 
 kospi_df = idx_data.get("KOSPI", pd.DataFrame())
 kosdaq_df = idx_data.get("KOSDAQ", pd.DataFrame())
-latest_date = kospi_df.index[-1].strftime("%Y-%m-%d") if not kospi_df.empty else datetime.now().strftime("%Y-%m-%d")
+live_time_str = idx_data.get("LIVE_TIME", "")
+latest_date = kospi_df.index[-1].strftime("%Y-%m-%d") if not kospi_df.empty else datetime.now(KST).strftime("%Y-%m-%d")
+live_badge_txt = f" {live_time_str} 실시간" if live_time_str else ""
 n_kospi = int((universe_df["시장"] == "KOSPI").sum()) if not universe_df.empty else 0
 n_kosdaq = int((universe_df["시장"] == "KOSDAQ").sum()) if not universe_df.empty else 0
 
@@ -1234,7 +1356,7 @@ n_kosdaq = int((universe_df["시장"] == "KOSDAQ").sum()) if not universe_df.emp
 st.markdown(
     f'<div class="main-title">바코드 지그미니!! '
     f'<a class="blog-link" href="{BLOG_URL}" target="_blank" rel="noopener noreferrer">{BLOG_LABEL} ↗</a>'
-    f'<span class="sub-meta">데이터 {latest_date} KRX 실제 기준 · {universe_source} · 분석 대상 {len(universe_df)}종목 (코스피 {n_kospi} / 코스닥 {n_kosdaq})</span></div>',
+    f'<span class="sub-meta">데이터 {latest_date}{live_badge_txt} KRX 실제 기준 · {universe_source} · 분석 대상 {len(universe_df)}종목 (코스피 {n_kospi} / 코스닥 {n_kosdaq}) · 종목 2시간 주기 갱신</span></div>',
     unsafe_allow_html=True,
 )
 
