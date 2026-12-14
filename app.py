@@ -493,11 +493,18 @@ def _fetch_naver_sise_top_market(sosok: int, market_label: str, limit: int = 200
         if len(collected) >= limit:
             break
         url = f"https://finance.naver.com/sise/sise_market_sum.naver?sosok={sosok}&page={page}"
-        try:
-            req = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req, timeout=7) as resp:
-                html = resp.read().decode("cp949", errors="ignore")
-        except Exception:
+        html = ""
+        for attempt in range(2):
+            try:
+                req = urllib.request.Request(url, headers=headers)
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    html = resp.read().decode("cp949", errors="ignore")
+                if html:
+                    break
+            except Exception:
+                if attempt == 0:
+                    time.sleep(0.25)
+        if not html:
             break
 
         rows = re.findall(r"<tr[^>]*>(.*?)</tr>", html, flags=re.DOTALL | re.IGNORECASE)
@@ -522,6 +529,7 @@ def _fetch_naver_sise_top_market(sosok: int, market_label: str, limit: int = 200
             collected.append((code, name, market_label, sector_map.get(code, market_label), marcap_tril))
             if len(collected) >= limit:
                 break
+        time.sleep(0.05)
 
     return collected
 
@@ -703,9 +711,9 @@ def _fetch_top400_krx_universe_cached(refresh_slot: str = "") -> tuple[list[tupl
     """코스피 200종목과 코스닥 200종목을 시장별로 독립 수집하여 총 400종목을 확보합니다."""
     def collect_market(market_label: str, sosok: int) -> tuple[list[tuple], str]:
         sources = [
-            ("다음 시총 API", lambda: _fetch_daum_top_market(market_label, 200)),
-            ("네이버 모바일 API", lambda: _fetch_naver_mobile_top_market(market_label, 200)),
             ("네이버 시총 순위", lambda: _fetch_naver_sise_top_market(sosok, market_label, 200)),
+            ("네이버 모바일 API", lambda: _fetch_naver_mobile_top_market(market_label, 200)),
+            ("다음 시총 API", lambda: _fetch_daum_top_market(market_label, 200)),
             ("KRX 공식 목록", lambda: _fetch_fdr_top_market(market_label, 200)),
         ]
         best_items: list[tuple] = []
@@ -725,19 +733,183 @@ def _fetch_top400_krx_universe_cached(refresh_slot: str = "") -> tuple[list[tupl
     kp, kp_src = collect_market("KOSPI", 0)
     kq, kq_src = collect_market("KOSDAQ", 1)
 
-    if len(kp) + len(kq) >= 200:
+    if len(kp) + len(kq) >= 150:
         src_label = kp_src if kp_src == kq_src else f"{kp_src}/{kq_src}".strip("/")
         return kp + kq, src_label or "KRX 400종목"
 
     raise RuntimeError("400종목 목록 수집 일시 실패")
 
 
-def get_top400_krx_universe(refresh_slot: str = "") -> tuple[list[tuple], str]:
-    """지정 시각(refresh_slot) 기준으로 코스피 상위 200 + 코스닥 상위 200(총 400종목) 목록을 반환합니다."""
+def _build_universe_dataset(
+    universe_items: list[tuple],
+    source_label: str,
+    use_kiwoom: bool = False,
+    kw_token: str = "",
+    kw_env: str = "mock",
+) -> tuple[dict, pd.DataFrame, pd.Series, str]:
+    """전달받은 종목 목록의 실제 일봉 데이터를 병렬 수집하고 기술적 지표를 계산합니다."""
+    start = (datetime.now(KST) - timedelta(days=460)).strftime("%Y-%m-%d")
+    kiwoom_active = bool(use_kiwoom and kw_token)
+    kiwoom_hit_cnt = 0
+
+    def fetch_one(item):
+        nonlocal kiwoom_hit_cnt
+        code, name, market, sector, marcap_tril = item
+        df = None
+
+        if kiwoom_active:
+            df = kiwoom_fetch_daily_chart(code, kw_token, kw_env)
+            if df is not None and len(df) >= 60:
+                kiwoom_hit_cnt += 1
+            else:
+                df = None
+
+        if df is None:
+            for attempt in range(2):
+                try:
+                    raw = fdr.DataReader(code, start)
+                    if raw is not None and len(raw) >= 60:
+                        df = raw[["Open", "High", "Low", "Close", "Volume"]].dropna()
+                        break
+                except Exception:
+                    if attempt == 0:
+                        time.sleep(0.25)
+
+        if df is None or len(df) < 60:
+            return None
+
+        df["EMA10"] = df["Close"].ewm(span=10, adjust=False).mean()
+        df["EMA20"] = df["Close"].ewm(span=20, adjust=False).mean()
+        df["SMA50"] = df["Close"].rolling(50).mean()
+        df["SMA150"] = df["Close"].rolling(150).mean()
+        df["SMA200"] = df["Close"].rolling(200).mean()
+        df["Above50"] = (df["Close"] > df["SMA50"]).astype(float)
+        return code, name, market, sector, marcap_tril, df
+
+    hist_map = {}
+    rows = []
+    above50_list = []
+
+    workers = 4 if kiwoom_active else 12
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        results = list(ex.map(fetch_one, universe_items))
+
+    for res in results:
+        if not res:
+            continue
+        code, name, market, sector, marcap_tril, df = res
+        hist_map[code] = df
+        above50_list.append(df["Above50"].rename(code))
+
+        last = df.iloc[-1]
+        prev = df.iloc[-2]
+        close = float(last["Close"])
+        pct = ((close - float(prev["Close"])) / max(1.0, float(prev["Close"]))) * 100
+
+        tail250 = df.tail(250)
+        high52 = float(tail250["High"].max())
+        low52 = float(tail250["Low"].min())
+        from_low52 = ((close - low52) / max(1.0, low52)) * 100
+        from_high52 = ((high52 - close) / max(1.0, high52)) * 100
+
+        p60 = float(df["Close"].iloc[-60]) if len(df) >= 60 else float(df["Close"].iloc[0])
+        p120 = float(df["Close"].iloc[-120]) if len(df) >= 120 else float(df["Close"].iloc[0])
+        ret3m = ((close - p60) / max(1.0, p60)) * 100
+        ret6m = ((close - p120) / max(1.0, p120)) * 100
+
+        adr20 = float(((df["High"] - df["Low"]) / df["Low"].replace(0, np.nan) * 100).tail(20).mean())
+        t10 = df.tail(10)
+        vcp_range = ((float(t10["High"].max()) - float(t10["Low"].min())) / max(1.0, float(t10["High"].max()))) * 100
+
+        s50 = float(last["SMA50"]) if pd.notna(last["SMA50"]) else close
+        s150 = float(last["SMA150"]) if pd.notna(last["SMA150"]) else s50
+        s200 = float(last["SMA200"]) if pd.notna(last["SMA200"]) else s150
+        s200_prev = float(df["SMA200"].iloc[-20]) if len(df) >= 220 and pd.notna(df["SMA200"].iloc[-20]) else s200
+        ma_aligned = (close > s50) and (s50 > s150) and (s150 >= s200)
+        ma200_up = s200 > s200_prev
+        ema_support = close >= min(float(last["EMA10"]), float(last["EMA20"])) * 0.985
+
+        avg_val_eok = float((df["Close"] * df["Volume"]).tail(20).mean() / 1e8)
+        vol_dry = float(df["Volume"].tail(5).mean()) < float(df["Volume"].tail(30).mean())
+
+        rows.append({
+            "코드": code,
+            "종목명": name,
+            "시장": market,
+            "섹터": sector,
+            "시총(조)": marcap_tril,
+            "현재가": int(round(close)),
+            "등락률(%)": round(pct, 2),
+            "3개월수익(%)": round(ret3m, 1),
+            "6개월수익(%)": round(ret6m, 1),
+            "52주저점대비(%)": round(from_low52, 1),
+            "52주고점괴리(%)": round(from_high52, 1),
+            "ADR(%)": round(adr20, 2),
+            "최근수축폭(%)": round(vcp_range, 1),
+            "20일거래대금(억)": round(avg_val_eok, 1),
+            "정배열": ma_aligned,
+            "200일상승": ma200_up,
+            "EMA지지": ema_support,
+            "거래량감소": vol_dry,
+            "RS점수원본": ret3m * 0.6 + ret6m * 0.4,
+        })
+
+    summary_df = pd.DataFrame(rows)
+    if not summary_df.empty:
+        summary_df["RS"] = (summary_df["RS점수원본"].rank(pct=True) * 99).round().astype(int).clip(1, 99)
+        summary_df.drop(columns=["RS점수원본"], inplace=True)
+
+    if above50_list:
+        breadth_df = pd.concat(above50_list, axis=1)
+        breadth_pct = (breadth_df.mean(axis=1) * 100).dropna()
+    else:
+        breadth_pct = pd.Series(dtype=float)
+
+    if kiwoom_active and kiwoom_hit_cnt > 0:
+        env_txt = "실전" if kw_env == "real" else "모의"
+        source_label = f"키움 공식 REST API({env_txt}, {kiwoom_hit_cnt}종목)"
+
+    return hist_map, summary_df, breadth_pct, source_label
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def _load_top400_universe_data_cached(
+    refresh_slot: str = "",
+    use_kiwoom: bool = False,
+    kw_token: str = "",
+    kw_env: str = "mock",
+) -> tuple[dict, pd.DataFrame, pd.Series, str]:
+    """400종목 수집에 성공한 경우에만 지정 시각(refresh_slot) 기준으로 캐시합니다."""
+    universe_items, source_label = _fetch_top400_krx_universe_cached(refresh_slot)
+    result = _build_universe_dataset(universe_items, source_label, use_kiwoom, kw_token, kw_env)
+    if len(result[1]) < 120:
+        raise RuntimeError("400종목 일봉 수집 부족으로 캐시 보류")
+    return result
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def _load_fallback40_data_cached(
+    refresh_slot: str = "",
+    use_kiwoom: bool = False,
+    kw_token: str = "",
+    kw_env: str = "mock",
+) -> tuple[dict, pd.DataFrame, pd.Series, str]:
+    """일시적 네트워크 장애 시 2분간만 임시 40종목을 표시한 뒤 자동으로 400종목을 재시도합니다."""
+    return _build_universe_dataset(FALLBACK_UNIVERSE, "임시 40종목 (자동 복구 대기)", use_kiwoom, kw_token, kw_env)
+
+
+def load_krx_universe_data(
+    refresh_slot: str = "",
+    use_kiwoom: bool = False,
+    kw_token: str = "",
+    kw_env: str = "mock",
+) -> tuple[dict, pd.DataFrame, pd.Series, str]:
+    """코스피 200 + 코스닥 200(총 400종목) 데이터를 불러오며, 일시 실패 시 40종목이 24시간 캐시에 고정되지 않도록 보호합니다."""
     try:
-        return _fetch_top400_krx_universe_cached(refresh_slot)
+        return _load_top400_universe_data_cached(refresh_slot, use_kiwoom, kw_token, kw_env)
     except Exception:
-        return FALLBACK_UNIVERSE, "기본 40종목"
+        return _load_fallback40_data_cached(refresh_slot, use_kiwoom, kw_token, kw_env)
+
 
 
 def classify_daily_regimes(df: pd.DataFrame) -> pd.DataFrame:
