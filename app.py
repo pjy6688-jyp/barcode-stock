@@ -614,43 +614,6 @@ def load_futures_data(refresh_slot: str = "") -> dict:
     """코스피200 선물 및 코스닥150 선물 현황(실시간/일봉 및 베이시스)을 불러옵니다."""
     start = (datetime.now(KST) - timedelta(days=400)).strftime("%Y-%m-%d")
     out = {}
-    for key, symbol in [("KOSPI", "KS11"), ("KOSDAQ", "KQ11")]:
-        try:
-            df = fdr.DataReader(symbol, start)
-            df = df[["Open", "High", "Low", "Close", "Volume"]].dropna()
-            out[key] = classify_daily_regimes(df)
-        except Exception:
-            out[key] = pd.DataFrame()
-    return out
-
-
-def _fetch_naver_index_basic(code: str) -> dict | None:
-    """네이버 증권 기본 지수/선물 API에서 실시간 현재가·등락률 조회 (실패 시 None)."""
-    url = f"https://m.stock.naver.com/api/index/{code}/basic"
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    try:
-        with urllib.request.urlopen(req, timeout=3) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        close_str = str(data.get("closePrice", "")).replace(",", "")
-        diff_str = str(data.get("compareToPreviousClosePrice", "")).replace(",", "")
-        pct_str = str(data.get("fluctuationsRatio", "")).replace(",", "")
-        if not close_str:
-            return None
-        return {
-            "price": float(close_str),
-            "diff": float(diff_str) if diff_str else 0.0,
-            "pct": float(pct_str) if pct_str else 0.0,
-            "name": data.get("stockName", code),
-        }
-    except Exception:
-        return None
-
-
-@st.cache_data(ttl=1800, show_spinner=False)
-def load_futures_data() -> dict:
-    """코스피200 선물 및 코스닥150 선물 현황(실시간/일봉 및 베이시스)을 불러옵니다."""
-    start = (datetime.now() - timedelta(days=400)).strftime("%Y-%m-%d")
-    out = {}
 
     # 1) 코스피200 기초지수(KS200) 일봉 + 네이버 선물 실시간(FUT) 조회
     ks200_df = pd.DataFrame()
