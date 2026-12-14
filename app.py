@@ -335,53 +335,53 @@ def kiwoom_fetch_daily_chart(code: str, token: str, env: str = "mock") -> pd.Dat
             if len(dt_str) != 8:
                 continue
             parsed.append({
-                "Date": pd.to_datetime(dt_str, format="%Y%m%d"),
-                "Open": _clean_kiwoom_num(r.get("open_pric")),
-                "High": _clean_kiwoom_num(r.get("high_pric")),
-                "Low": _clean_kiwoom_num(r.get("low_pric")),
-                "Close": _clean_kiwoom_num(r.get("cur_prc")),
-                "Volume": _clean_kiwoom_num(r.get("trde_qty")),
-            })
-        if len(parsed) < 60:
-            return None
-        df = pd.DataFrame(parsed).set_index("Date").sort_index()
-        return df[["Open", "High", "Low", "Close", "Volume"]].dropna()
-    except Exception:
-        return None
+def _fetch_naver_mobile_top_market(market_label: str, limit: int = 200) -> list[tuple]:
+    """네이버 모바일 시가총액 JSON API에서 보통주 상위 limit 종목을 수집합니다. (해외 서버 차단 방지 1순위)"""
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Referer": "https://m.stock.naver.com/",
+        "Accept": "application/json",
+    }
+    sector_map = {code: sec for code, _, _, sec, _ in FALLBACK_UNIVERSE}
+    collected = []
+    seen = set()
 
-
-@st.cache_data(ttl=3600, show_spinner=False)
-def get_server_outbound_ip() -> str:
-    """키움 REST API IP 등록 안내용 현재 서버 외부 IP를 조회합니다."""
-    for url in ("https://api.ipify.org", "https://ifconfig.me/ip"):
+    for page in range(1, 6):
+        if len(collected) >= limit:
+            break
+        url = f"https://m.stock.naver.com/api/stocks/marketValue/{market_label}?page={page}&pageSize=100"
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=4) as resp:
-                ip = resp.read().decode("utf-8").strip()
-                if ip:
-                    return ip
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="ignore"))
         except Exception:
-            continue
-    return "확인 불가"
+            break
 
+        stocks = data.get("stocks") or []
+        if not stocks:
+            break
 
-# -----------------------------------------------------------------------------
-# 4. KRX 400종목 목록 & 실시간 지수·일봉 수집
-# -----------------------------------------------------------------------------
-def _is_valid_common_stock(code: str, name: str) -> bool:
-    """6자리 숫자 코드이며 ETF/ETN/스팩/리츠/우선주가 아닌 보통주만 통과시킵니다."""
-    if not re.fullmatch(r"\d{6}", code):
-        return False
-    if not code.endswith("0"):
-        return False
-    bad_keywords = (
-        "KODEX", "TIGER", "KBSTAR", "RISE", "ACE", "SOL", "HANARO", "KOSEF",
-        "ARIRANG", "TIMEFOLIO", "PLUS", "WOORI", "ETN", "스팩", "SPAC", "리츠", "우B", "우C",
-    )
-    upper_name = name.upper()
-    if any(k in upper_name for k in bad_keywords) or name.endswith("우"):
-        return False
-    return True
+        for s in stocks:
+            end_type = str(s.get("stockEndType", "stock")).lower()
+            if end_type and end_type != "stock":
+                continue
+            code = str(s.get("itemCode", "")).strip()
+            name = str(s.get("stockName", "")).strip()
+            if code in seen or not _is_valid_common_stock(code, name):
+                continue
+
+            raw_cap = str(s.get("marketValue", "0")).replace(",", "").strip()
+            try:
+                marcap_tril = round(float(raw_cap) / 10000.0, 2)
+            except Exception:
+                marcap_tril = 0.0
+
+            seen.add(code)
+            collected.append((code, name, market_label, sector_map.get(code, market_label), marcap_tril))
+            if len(collected) >= limit:
+                break
+
+    return collected
 
 
 def _fetch_naver_sise_top_market(sosok: int, market_label: str, limit: int = 200) -> list[tuple]:
@@ -394,7 +394,7 @@ def _fetch_naver_sise_top_market(sosok: int, market_label: str, limit: int = 200
     collected = []
     seen = set()
 
-    for page in range(1, 9):
+    for page in range(1, 15):
         if len(collected) >= limit:
             break
         url = f"https://finance.naver.com/sise/sise_market_sum.naver?sosok={sosok}&page={page}"
@@ -407,7 +407,7 @@ def _fetch_naver_sise_top_market(sosok: int, market_label: str, limit: int = 200
 
         rows = re.findall(r"<tr[^>]*>(.*?)</tr>", html, flags=re.DOTALL)
         for row_html in rows:
-            m_link = re.search(r'href="/item/main\.naver\?code=(\d{6})"[^>]*class="tltle"[^>]*>([^<]+)</a>', row_html)
+            m_link = re.search(r'<a[^>]*href="/item/main\.naver\?code=(\d{6})"[^>]*>([^<]+)</a>', row_html)
             if not m_link:
                 continue
             code, name = m_link.group(1).strip(), m_link.group(2).strip()
@@ -572,18 +572,27 @@ def _fetch_naver_index_basic(code: str) -> dict | None:
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
-def get_top400_krx_universe(refresh_slot: str = "") -> tuple[list[tuple], str]:
-    """코스피 상위 200 + 코스닥 상위 200 (총 400종목) 보통주 목록을 수집합니다."""
-    # 1순위: 네이버 PC 시가총액 순위
+def _fetch_top400_krx_universe_cached(refresh_slot: str = "") -> tuple[list[tuple], str]:
+    """400종목 수집에 성공한 경우에만 캐시에 저장합니다. (일시 실패로 40종목이 캐시 고정되는 현상 방지)"""
+    # 1순위: 네이버 모바일 시가총액 JSON API (코스피 200 + 코스닥 200)
+    try:
+        kp = _fetch_naver_mobile_top_market("KOSPI", 200)
+        kq = _fetch_naver_mobile_top_market("KOSDAQ", 200)
+        if len(kp) + len(kq) >= 200:
+            return kp + kq, "네이버 시총 API"
+    except Exception:
+        pass
+
+    # 2순위: 네이버 PC 시가총액 순위 HTML
     try:
         kp = _fetch_naver_sise_top_market(0, "KOSPI", 200)
         kq = _fetch_naver_sise_top_market(1, "KOSDAQ", 200)
-        if len(kp) + len(kq) >= 180:
+        if len(kp) + len(kq) >= 200:
             return kp + kq, "네이버 시총 순위"
     except Exception:
         pass
 
-    # 2순위: FinanceDataReader KRX 전체 목록
+    # 3순위: FinanceDataReader KRX 전체 목록
     try:
         listing = fdr.StockListing("KRX")
         if listing is not None and not listing.empty:
@@ -604,12 +613,20 @@ def get_top400_krx_universe(refresh_slot: str = "") -> tuple[list[tuple], str]:
                     cnt += 1
                     if cnt >= 200:
                         break
-            if len(out) >= 180:
+            if len(out) >= 200:
                 return out, "KRX 공식 목록"
     except Exception:
         pass
 
-    return FALLBACK_UNIVERSE, "기본 40종목"
+    raise RuntimeError("400종목 목록 수집 일시 실패")
+
+
+def get_top400_krx_universe(refresh_slot: str = "") -> tuple[list[tuple], str]:
+    """지정 시각(refresh_slot) 기준으로 코스피 상위 200 + 코스닥 상위 200(총 400종목) 목록을 반환합니다."""
+    try:
+        return _fetch_top400_krx_universe_cached(refresh_slot)
+    except Exception:
+        return FALLBACK_UNIVERSE, "기본 40종목"
 
 
 def classify_daily_regimes(df: pd.DataFrame) -> pd.DataFrame:
@@ -1344,28 +1361,17 @@ with st.spinner("KRX 실제 지수·선물 및 코스피 200 + 코스닥 200(총
 
 kospi_df = idx_data.get("KOSPI", pd.DataFrame())
 kosdaq_df = idx_data.get("KOSDAQ", pd.DataFrame())
-live_time_str = idx_data.get("LIVE_TIME", "")
 latest_date = kospi_df.index[-1].strftime("%Y-%m-%d") if not kospi_df.empty else datetime.now(KST).strftime("%Y-%m-%d")
-live_badge_txt = f" {live_time_str} 실시간" if live_time_str else ""
 n_kospi = int((universe_df["시장"] == "KOSPI").sum()) if not universe_df.empty else 0
 n_kosdaq = int((universe_df["시장"] == "KOSDAQ").sum()) if not universe_df.empty else 0
-slot_display = idx_refresh_slot.replace("_", " ")
+slot_date, slot_time = idx_refresh_slot.split("_")
 
 st.markdown(
     f'<div class="main-title">바코드 지그미니!! '
     f'<a class="blog-link" href="{BLOG_URL}" target="_blank" rel="noopener noreferrer">{BLOG_LABEL} ↗</a>'
-    f'<span class="sub-meta">데이터 {latest_date}{live_badge_txt} KRX 실제 기준 · {universe_source} · 분석 대상 {len(universe_df)}종목 (코스피 {n_kospi} / 코스닥 {n_kosdaq}) · 정기 갱신({slot_display} 반영 · 09:10/12:00/15:00/15:30/18:00/20:05)</span></div>',
+    f'<span class="sub-meta">{slot_date} {slot_time} 기준 (정기 갱신: 09:10 · 12:00 · 15:00 · 15:30 · 18:00 · 20:05) · {universe_source} · 분석 대상 {len(universe_df)}종목 (코스피 {n_kospi} / 코스닥 {n_kosdaq})</span></div>',
     unsafe_allow_html=True,
 )
-
-if len(universe_df) < 150:
-    warn_c1, warn_c2 = st.columns([4, 1])
-    with warn_c1:
-        st.warning(f"현재 {len(universe_df)}종목만 로드되었습니다 ({universe_source}). 오른쪽 버튼을 눌러 코스피 200 + 코스닥 200(400종목)을 다시 불러오세요.")
-    with warn_c2:
-        if st.button("🔄 400종목 다시 받기", type="primary", use_container_width=True):
-            st.cache_data.clear()
-            st.rerun()
 
 nav_cols = st.columns([0.8, 1.1, 0.95, 0.85, 1.35, 1.15, 0.85, 0.75, 1.55])
 
