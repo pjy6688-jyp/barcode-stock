@@ -368,23 +368,73 @@ def _is_valid_common_stock(code: str, name: str) -> bool:
     """ETF, ETN, 스팩, 우선주, 리츠 등을 제외하고 일반 보통주만 선별합니다."""
     if not re.fullmatch(r"\d{6}", code):
         return False
-    if not code.endswith("0"):
-        return False
     exclude_kw = (
         "스팩", "SPAC", "ETF", "ETN", "리츠", "REIT", "인버스", "레버리지",
         "KODEX", "TIGER", "KBSTAR", "RISE", "ACE", "SOL", "ARIRANG", "PLUS",
-        "HANARO", "KOSEF", "KINDEX", "TIMEFOLIO", "WOORI", "우B", "우C", "선물", "채권",
+        "HANARO", "KOSEF", "KINDEX", "TIMEFOLIO", "WOORI", "선물", "채권",
     )
     up_name = name.upper()
     if any(kw in up_name for kw in exclude_kw):
         return False
-    if name.endswith("우") or name.endswith("우B"):
+    if re.search(r"(우|우B|우C|1우|2우B|3우B|\(전환\))$", name):
         return False
     return True
 
 
+def _fetch_daum_top_market(market_label: str, limit: int = 200) -> list[tuple]:
+    """다음 금융 시가총액 순위 JSON API에서 보통주 상위 limit 종목을 수집합니다. (해외 서버 안정성 1순위)"""
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Referer": "https://finance.daum.net/domestic/market_cap",
+        "Accept": "application/json, text/plain, */*",
+    }
+    sector_map = {code: sec for code, _, _, sec, _ in FALLBACK_UNIVERSE}
+    collected = []
+    seen = set()
+
+    for page in range(1, 10):
+        if len(collected) >= limit:
+            break
+        url = (
+            f"https://finance.daum.net/api/trend/market_capitalization"
+            f"?page={page}&perPage=100&fieldName=marketCap&order=desc&market={market_label}&pagination=true"
+        )
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        except Exception:
+            break
+
+        items = data.get("data") or []
+        if not items:
+            break
+
+        for s in items:
+            raw_sym = str(s.get("symbolCode", "")).strip()
+            m_code = re.search(r"(\d{6})", raw_sym)
+            if not m_code:
+                continue
+            code = m_code.group(1)
+            name = str(s.get("name", "")).strip()
+            if code in seen or not _is_valid_common_stock(code, name):
+                continue
+
+            try:
+                marcap_tril = round(float(s.get("marketCap") or 0) / 1e12, 2)
+            except Exception:
+                marcap_tril = 0.0
+
+            seen.add(code)
+            collected.append((code, name, market_label, sector_map.get(code, market_label), marcap_tril))
+            if len(collected) >= limit:
+                break
+
+    return collected
+
+
 def _fetch_naver_mobile_top_market(market_label: str, limit: int = 200) -> list[tuple]:
-    """네이버 모바일 시가총액 JSON API에서 보통주 상위 limit 종목을 수집합니다. (해외 서버 차단 방지 1순위)"""
+    """네이버 모바일 시가총액 JSON API에서 보통주 상위 limit 종목을 수집합니다."""
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
         "Referer": "https://m.stock.naver.com/",
@@ -394,10 +444,10 @@ def _fetch_naver_mobile_top_market(market_label: str, limit: int = 200) -> list[
     collected = []
     seen = set()
 
-    for page in range(1, 6):
+    for page in range(1, 16):
         if len(collected) >= limit:
             break
-        url = f"https://m.stock.naver.com/api/stocks/marketValue/{market_label}?page={page}&pageSize=100"
+        url = f"https://m.stock.naver.com/api/stocks/marketValue/{market_label}?page={page}&pageSize=60"
         try:
             req = urllib.request.Request(url, headers=headers)
             with urllib.request.urlopen(req, timeout=8) as resp:
@@ -410,9 +460,6 @@ def _fetch_naver_mobile_top_market(market_label: str, limit: int = 200) -> list[
             break
 
         for s in stocks:
-            end_type = str(s.get("stockEndType", "stock")).lower()
-            if end_type and end_type != "stock":
-                continue
             code = str(s.get("itemCode", "")).strip()
             name = str(s.get("stockName", "")).strip()
             if code in seen or not _is_valid_common_stock(code, name):
@@ -442,7 +489,7 @@ def _fetch_naver_sise_top_market(sosok: int, market_label: str, limit: int = 200
     collected = []
     seen = set()
 
-    for page in range(1, 15):
+    for page in range(1, 16):
         if len(collected) >= limit:
             break
         url = f"https://finance.naver.com/sise/sise_market_sum.naver?sosok={sosok}&page={page}"
@@ -453,16 +500,16 @@ def _fetch_naver_sise_top_market(sosok: int, market_label: str, limit: int = 200
         except Exception:
             break
 
-        rows = re.findall(r"<tr[^>]*>(.*?)</tr>", html, flags=re.DOTALL)
+        rows = re.findall(r"<tr[^>]*>(.*?)</tr>", html, flags=re.DOTALL | re.IGNORECASE)
         for row_html in rows:
-            m_link = re.search(r'<a[^>]*href="/item/main\.naver\?code=(\d{6})"[^>]*>([^<]+)</a>', row_html)
+            m_link = re.search(r'<a[^>]*href="[^"]*code=(\d{6})[^"]*"[^>]*>([^<]+)</a>', row_html, flags=re.IGNORECASE)
             if not m_link:
                 continue
             code, name = m_link.group(1).strip(), m_link.group(2).strip()
             if code in seen or not _is_valid_common_stock(code, name):
                 continue
 
-            nums = re.findall(r'<td[^>]*class="number"[^>]*>(.*?)</td>', row_html, flags=re.DOTALL)
+            nums = re.findall(r'<td[^>]*class="number"[^>]*>(.*?)</td>', row_html, flags=re.DOTALL | re.IGNORECASE)
             marcap_tril = 0.0
             if len(nums) >= 5:
                 raw_cap = re.sub(r"<[^>]+>", "", nums[4]).replace(",", "").strip()
@@ -477,6 +524,38 @@ def _fetch_naver_sise_top_market(sosok: int, market_label: str, limit: int = 200
                 break
 
     return collected
+
+
+def _fetch_fdr_top_market(market_label: str, limit: int = 200) -> list[tuple]:
+    """FinanceDataReader 시장별 상장 목록에서 보통주 상위 limit 종목을 수집합니다."""
+    sector_map = {code: sec for code, _, _, sec, _ in FALLBACK_UNIVERSE}
+    for key in (market_label, "KRX"):
+        try:
+            listing = fdr.StockListing(key)
+            if listing is None or listing.empty:
+                continue
+            sub = listing.copy()
+            if key == "KRX" and "Market" in sub.columns:
+                sub = sub[sub["Market"] == market_label]
+            if "Marcap" in sub.columns:
+                sub = sub.sort_values("Marcap", ascending=False)
+            out = []
+            seen = set()
+            for _, r in sub.iterrows():
+                code = str(r.get("Code", "")).strip()
+                name = str(r.get("Name", "")).strip()
+                if code in seen or not _is_valid_common_stock(code, name):
+                    continue
+                marcap = round(float(r.get("Marcap", 0) or 0) / 1e12, 2)
+                seen.add(code)
+                out.append((code, name, market_label, sector_map.get(code, market_label), marcap))
+                if len(out) >= limit:
+                    break
+            if len(out) >= 100:
+                return out
+        except Exception:
+            continue
+    return []
 
 
 def _fetch_realtime_kr_index(key: str) -> dict | None:
@@ -621,50 +700,34 @@ def _fetch_naver_index_basic(code: str) -> dict | None:
 
 @st.cache_data(ttl=86400, show_spinner=False)
 def _fetch_top400_krx_universe_cached(refresh_slot: str = "") -> tuple[list[tuple], str]:
-    """400종목 수집에 성공한 경우에만 캐시에 저장합니다. (일시 실패로 40종목이 캐시 고정되는 현상 방지)"""
-    # 1순위: 네이버 모바일 시가총액 JSON API (코스피 200 + 코스닥 200)
-    try:
-        kp = _fetch_naver_mobile_top_market("KOSPI", 200)
-        kq = _fetch_naver_mobile_top_market("KOSDAQ", 200)
-        if len(kp) + len(kq) >= 200:
-            return kp + kq, "네이버 시총 API"
-    except Exception:
-        pass
+    """코스피 200종목과 코스닥 200종목을 시장별로 독립 수집하여 총 400종목을 확보합니다."""
+    def collect_market(market_label: str, sosok: int) -> tuple[list[tuple], str]:
+        sources = [
+            ("다음 시총 API", lambda: _fetch_daum_top_market(market_label, 200)),
+            ("네이버 모바일 API", lambda: _fetch_naver_mobile_top_market(market_label, 200)),
+            ("네이버 시총 순위", lambda: _fetch_naver_sise_top_market(sosok, market_label, 200)),
+            ("KRX 공식 목록", lambda: _fetch_fdr_top_market(market_label, 200)),
+        ]
+        best_items: list[tuple] = []
+        best_src = ""
+        for src_name, fn in sources:
+            try:
+                items = fn()
+                if len(items) >= 180:
+                    return items[:200], src_name
+                if len(items) > len(best_items):
+                    best_items = items
+                    best_src = src_name
+            except Exception:
+                continue
+        return best_items[:200], best_src
 
-    # 2순위: 네이버 PC 시가총액 순위 HTML
-    try:
-        kp = _fetch_naver_sise_top_market(0, "KOSPI", 200)
-        kq = _fetch_naver_sise_top_market(1, "KOSDAQ", 200)
-        if len(kp) + len(kq) >= 200:
-            return kp + kq, "네이버 시총 순위"
-    except Exception:
-        pass
+    kp, kp_src = collect_market("KOSPI", 0)
+    kq, kq_src = collect_market("KOSDAQ", 1)
 
-    # 3순위: FinanceDataReader KRX 전체 목록
-    try:
-        listing = fdr.StockListing("KRX")
-        if listing is not None and not listing.empty:
-            sector_map = {code: sec for code, _, _, sec, _ in FALLBACK_UNIVERSE}
-            out = []
-            for mkt in ("KOSPI", "KOSDAQ"):
-                sub = listing[listing["Market"] == mkt].copy()
-                if "Marcap" in sub.columns:
-                    sub = sub.sort_values("Marcap", ascending=False)
-                cnt = 0
-                for _, r in sub.iterrows():
-                    code = str(r.get("Code", "")).strip()
-                    name = str(r.get("Name", "")).strip()
-                    if not _is_valid_common_stock(code, name):
-                        continue
-                    marcap = round(float(r.get("Marcap", 0) or 0) / 1e12, 2)
-                    out.append((code, name, mkt, sector_map.get(code, mkt), marcap))
-                    cnt += 1
-                    if cnt >= 200:
-                        break
-            if len(out) >= 200:
-                return out, "KRX 공식 목록"
-    except Exception:
-        pass
+    if len(kp) + len(kq) >= 200:
+        src_label = kp_src if kp_src == kq_src else f"{kp_src}/{kq_src}".strip("/")
+        return kp + kq, src_label or "KRX 400종목"
 
     raise RuntimeError("400종목 목록 수집 일시 실패")
 
