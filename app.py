@@ -1,8 +1,8 @@
 """
 =============================================================================
 바코드 지그미니!! (KRX 시장분석 & 스크리너)
-- 실제 KRX(한국거래소) 지수 및 종목 일봉 데이터를 서버에서 직접 조회합니다.
-- 무료 배포(Streamlit Community Cloud) 시 별도 PC 실행 없이 24시간 접속 가능합니다.
+- 첫 화면 전체 비밀번호 잠금 + 키움증권 공식 REST API(openapi.kiwoom.com) 연동
+- 매일 오전 9시 10분(KST) 오늘 날짜·실시간 지수 자동 반영, 400종목 2시간 주기 갱신
 
 [GitHub에 함께 올릴 requirements.txt 내용]
 streamlit>=1.35.0
@@ -19,9 +19,8 @@ import json
 import re
 import time
 import urllib.request
-from datetime import datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
-
+from datetime import datetime, timedelta, timezone
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
@@ -29,11 +28,143 @@ from plotly.subplots import make_subplots
 import streamlit as st
 import streamlit.components.v1 as components
 
-# 개인 블로그 주소 및 관리자 잠금 비밀번호 (Streamlit Secrets 설정 시 우선 적용)
+# -----------------------------------------------------------------------------
+# 1. 기본 페이지 설정 & 스타일 (모바일 스크롤/차트 보호 포함)
+# -----------------------------------------------------------------------------
+st.set_page_config(
+    page_title="바코드 지그미니!! | KRX 시장분석 & 스크리너",
+    page_icon="📊",
+    layout="wide",
+    initial_sidebar_state="collapsed",
+)
+
 BLOG_URL = "https://blog.naver.com/pjy6688"
 BLOG_LABEL = "blog.naver.com/pjy6688"
-DEFAULT_ADMIN_PW = "1234"  # 배포 후 Streamlit Cloud > Settings > Secrets에 ADMIN_PASSWORD = "원하는비번" 추가 권장
+DEFAULT_ADMIN_PW = "1234"  # Streamlit Cloud > Settings > Secrets에 ADMIN_PASSWORD 설정 권장
 KST = timezone(timedelta(hours=9))
+
+st.markdown(
+    """
+    <style>
+      .block-container { padding-top: 1.4rem; padding-bottom: 2.5rem; max-width: 1320px; }
+      .main-title {
+        font-size: 1.55rem; font-weight: 800; color: #191f28; letter-spacing: -0.4px;
+        margin-bottom: 0.7rem; display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px;
+      }
+      .blog-link {
+        font-size: 0.85rem; font-weight: 600; color: #2563eb !important; text-decoration: none;
+        background: #eff6ff; padding: 3px 9px; border-radius: 99px;
+      }
+      .blog-link:hover { background: #dbeafe; text-decoration: underline; }
+      .sub-meta { font-size: 0.82rem; font-weight: 500; color: #6b7280; }
+      .market-card {
+        background: #ffffff; border: 1px solid #e5e8eb; border-radius: 16px;
+        padding: 18px 20px; margin-bottom: 14px; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.03);
+      }
+      .idx-label { font-size: 1.02rem; font-weight: 800; color: #191f28; }
+      .idx-price { font-size: 1.75rem; font-weight: 800; color: #191f28; margin-right: 8px; }
+      .idx-up { font-size: 1.02rem; font-weight: 700; color: #e11d48; }
+      .idx-down { font-size: 1.02rem; font-weight: 700; color: #2563eb; }
+      .ma-desc { font-size: 0.84rem; color: #4e5968; margin-top: 6px; }
+      .dist-pill {
+        display: inline-block; margin-top: 8px; padding: 4px 10px; border-radius: 99px;
+        background: #f8fafc; border: 1px solid #e5e8eb; font-size: 0.8rem; color: #4e5968; font-weight: 600;
+      }
+      .regime-badge {
+        display: inline-block; padding: 3px 10px; border-radius: 99px; color: #ffffff;
+        font-size: 0.78rem; font-weight: 700;
+      }
+      .regime-legend {
+        display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+        margin: 8px 0 8px 0; font-size: 0.82rem; color: #4e5968;
+      }
+      .legend-chip {
+        padding: 2px 9px; border-radius: 99px; color: #ffffff; font-size: 0.76rem; font-weight: 700;
+      }
+      /* 모바일 차트 및 슬라이더 세로 스크롤 허용 & 길게 누르기 시각 피드백 */
+      .js-plotly-plot, .js-plotly-plot * {
+        touch-action: pan-y manipulation !important;
+      }
+      [data-testid="stSlider"], [data-testid="stSlider"] *,
+      [data-baseweb="slider"], [data-baseweb="slider"] * {
+        touch-action: pan-y !important;
+      }
+      [data-testid="stSlider"].lp-slider-active,
+      [data-testid="stSlider"].lp-slider-active * {
+        touch-action: none !important;
+      }
+      [data-testid="stSlider"].lp-slider-active {
+        outline: 2px solid #e11d48;
+        border-radius: 8px;
+        padding: 2px 4px;
+        background: rgba(225, 29, 72, 0.05);
+      }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+try:
+    import FinanceDataReader as fdr
+except ImportError:
+    st.error("`finance-datareader` 패키지가 설치되어 있지 않습니다. requirements.txt를 확인해 주세요.")
+    st.stop()
+
+# -----------------------------------------------------------------------------
+# 2. 상수, 갱신 슬롯 & 비밀번호 관리
+# -----------------------------------------------------------------------------
+REGIME_ORDER = ["강한 상승", "상승 속 눌림", "조정", "반등 시도", "추세 이탈", "하락"]
+REGIME_COLORS = {
+    "강한 상승": "#059669",
+    "상승 속 눌림": "#10b981",
+    "조정": "#f59e0b",
+    "반등 시도": "#3b82f6",
+    "추세 이탈": "#f97316",
+    "하락": "#dc2626",
+}
+
+FALLBACK_UNIVERSE = [
+    ("005930", "삼성전자", "KOSPI", "반도체", 420.0),
+    ("000660", "SK하이닉스", "KOSPI", "반도체", 160.0),
+    ("373220", "LG에너지솔루션", "KOSPI", "2차전지", 85.0),
+    ("207940", "삼성바이오로직스", "KOSPI", "바이오", 72.0),
+    ("005380", "현대차", "KOSPI", "자동차", 52.0),
+    ("068270", "셀트리온", "KOSPI", "바이오", 44.0),
+    ("000270", "기아", "KOSPI", "자동차", 41.0),
+    ("105560", "KB금융", "KOSPI", "금융", 36.0),
+    ("035420", "NAVER", "KOSPI", "플랫폼", 33.0),
+    ("012450", "한화에어로스페이스", "KOSPI", "방산", 32.0),
+    ("055550", "신한지주", "KOSPI", "금융", 28.0),
+    ("005490", "POSCO홀딩스", "KOSPI", "철강", 27.0),
+    ("028260", "삼성물산", "KOSPI", "건설/상사", 25.0),
+    ("035720", "카카오", "KOSPI", "플랫폼", 20.0),
+    ("329180", "HD현대중공업", "KOSPI", "조선", 24.0),
+    ("267260", "HD현대일렉트릭", "KOSPI", "전력기기", 15.0),
+    ("064350", "현대로템", "KOSPI", "방산", 10.0),
+    ("259960", "크래프톤", "KOSPI", "게임", 15.0),
+    ("003230", "삼양식품", "KOSPI", "음식료", 7.0),
+    ("298040", "효성중공업", "KOSPI", "전력기기", 5.5),
+    ("000100", "유한양행", "KOSPI", "제약", 9.0),
+    ("034020", "두산에너빌리티", "KOSPI", "원전/기계", 14.0),
+    ("042660", "한화오션", "KOSPI", "조선", 13.0),
+    ("010120", "LS ELECTRIC", "KOSPI", "전력기기", 6.5),
+    ("079550", "LIG넥스원", "KOSPI", "방산", 6.0),
+    ("042700", "한미반도체", "KOSPI", "반도체장비", 10.5),
+    ("007660", "이수페타시스", "KOSPI", "기판/AI", 3.5),
+    ("196170", "알테오젠", "KOSDAQ", "바이오", 20.0),
+    ("247540", "에코프로비엠", "KOSDAQ", "2차전지", 16.0),
+    ("086520", "에코프로", "KOSDAQ", "2차전지", 11.0),
+    ("028300", "HLB", "KOSDAQ", "바이오", 9.5),
+    ("277810", "레인보우로보틱스", "KOSDAQ", "로봇", 6.0),
+    ("141080", "리가켐바이오", "KOSDAQ", "바이오", 4.8),
+    ("000250", "삼천당제약", "KOSDAQ", "바이오", 4.5),
+    ("214150", "클래시스", "KOSDAQ", "미용의료", 3.8),
+    ("145020", "휴젤", "KOSDAQ", "바이오", 3.6),
+    ("058470", "리노공업", "KOSDAQ", "반도체", 3.5),
+    ("087010", "펩트론", "KOSDAQ", "바이오", 3.2),
+    ("403870", "HPSP", "KOSDAQ", "반도체장비", 2.9),
+    ("257720", "실리콘투", "KOSDAQ", "화장품", 2.5),
+]
 
 
 def get_refresh_slots() -> tuple[str, str]:
@@ -52,14 +183,16 @@ def get_refresh_slots() -> tuple[str, str]:
     return idx_slot, univ_slot
 
 
-try:
-    import FinanceDataReader as fdr
-except ImportError:
-    st.error("`finance-datareader` 패키지가 설치되어 있지 않습니다. requirements.txt를 확인해 주세요.")
-    st.stop()
+def get_admin_password() -> str:
+    """Streamlit Secrets에 ADMIN_PASSWORD가 있으면 사용하고, 없으면 기본값을 반환합니다."""
+    try:
+        return str(st.secrets.get("ADMIN_PASSWORD", DEFAULT_ADMIN_PW))
+    except Exception:
+        return DEFAULT_ADMIN_PW
+
 
 # -----------------------------------------------------------------------------
-# 3. 키움증권 공식 REST API 연동 모듈 & 실제 KRX 데이터 수집
+# 3. 키움증권 공식 REST API 연동 모듈 (openapi.kiwoom.com)
 # -----------------------------------------------------------------------------
 KIWOOM_DOMAINS = {
     "real": "https://api.kiwoom.com",
@@ -214,6 +347,161 @@ def get_server_outbound_ip() -> str:
         return "조회 불가"
 
 
+# -----------------------------------------------------------------------------
+# 4. 코스피 200 + 코스닥 200 (총 400종목) 목록 및 시세·지수 수집
+# -----------------------------------------------------------------------------
+def _is_valid_common_stock(code: str, name: str) -> bool:
+    """우선주, 스팩, ETF/ETN, 리츠 등을 제외하고 일반 보통주(6자리 끝자리 0)만 선별합니다."""
+    if not re.fullmatch(r"\d{6}", code):
+        return False
+    if not code.endswith("0"):
+        return False
+    bad_keywords = (
+        "스팩", "SPAC", "KODEX", "TIGER", "KBSTAR", "ACE ", "SOL ", "RISE ", "PLUS ",
+        "HANARO", "ARIRANG", "KOSEF", "TIMEFOLIO", "WOORI", "ETN", "인버스", "레버리지",
+        "선물", "채권", "리츠", "우B", "1우", "2우", "3우",
+    )
+    if any(k in name for k in bad_keywords):
+        return False
+    if name.endswith("우"):
+        return False
+    return True
+
+
+def _fetch_naver_sise_top_market(sosok: int, market_label: str, limit: int = 200) -> list[tuple]:
+    """네이버 PC 시가총액 순위 페이지(sise_market_sum.naver)에서 보통주 상위 limit 종목을 수집합니다."""
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Referer": "https://finance.naver.com/",
+    }
+    sector_map = {code: sec for code, _, _, sec, _ in FALLBACK_UNIVERSE}
+    collected = []
+    seen = set()
+
+    for page in range(1, 9):
+        if len(collected) >= limit:
+            break
+        url = f"https://finance.naver.com/sise/sise_market_sum.naver?sosok={sosok}&page={page}"
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=7) as resp:
+                html = resp.read().decode("cp949", errors="ignore")
+        except Exception:
+            break
+
+        rows = re.findall(r"<tr[^>]*>(.*?)</tr>", html, flags=re.DOTALL)
+        for row_html in rows:
+            m_link = re.search(r'href="/item/main\.naver\?code=(\d{6})"[^>]*class="tltle"[^>]*>([^<]+)</a>', row_html)
+            if not m_link:
+                continue
+            code, name = m_link.group(1).strip(), m_link.group(2).strip()
+            if code in seen or not _is_valid_common_stock(code, name):
+                continue
+
+            nums = re.findall(r'<td[^>]*class="number"[^>]*>(.*?)</td>', row_html, flags=re.DOTALL)
+            marcap_tril = 0.0
+            if len(nums) >= 5:
+                raw_cap = re.sub(r"<[^>]+>", "", nums[4]).replace(",", "").strip()
+                try:
+                    marcap_tril = round(float(raw_cap) / 10000.0, 2)  # 억원 -> 조원
+                except Exception:
+                    marcap_tril = 0.0
+
+            seen.add(code)
+            collected.append((code, name, market_label, sector_map.get(code, market_label), marcap_tril))
+            if len(collected) >= limit:
+                break
+
+    return collected
+
+
+def _fetch_naver_mobile_top_market(market_label: str, limit: int = 200) -> list[tuple]:
+    """네이버 모바일 시가총액 API(백업 2순위)에서 보통주 상위 limit 종목을 수집합니다."""
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Referer": "https://m.stock.naver.com/",
+    }
+    sector_map = {code: sec for code, _, _, sec, _ in FALLBACK_UNIVERSE}
+    collected = []
+    seen = set()
+
+    for page in range(1, 8):
+        if len(collected) >= limit:
+            break
+        url = f"https://m.stock.naver.com/api/stocks/marketValue/{market_label}?page={page}&pageSize=60"
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except Exception:
+            break
+
+        stocks = data.get("stocks") or []
+        if not stocks:
+            break
+        for s in stocks:
+            code = str(s.get("itemCode", "")).strip()
+            name = str(s.get("stockName", "")).strip()
+            if code in seen or not _is_valid_common_stock(code, name):
+                continue
+            cap_str = str(s.get("marketValue", "0")).replace(",", "").strip()
+            try:
+                marcap_tril = round(float(cap_str) / 10000.0, 2)
+            except Exception:
+                marcap_tril = 0.0
+            seen.add(code)
+            collected.append((code, name, market_label, sector_map.get(code, market_label), marcap_tril))
+            if len(collected) >= limit:
+                break
+
+    return collected
+
+
+@st.cache_data(ttl=7200, show_spinner=False)
+def get_top400_krx_universe(refresh_slot: str = "") -> tuple[list[tuple], str]:
+    """코스피 시가총액 상위 200 + 코스닥 시가총액 상위 200 (총 400종목) 목록을 안정적으로 가져옵니다."""
+    # 1순위: 네이버 PC 시가총액 순위
+    kp = _fetch_naver_sise_top_market(0, "KOSPI", 200)
+    kq = _fetch_naver_sise_top_market(1, "KOSDAQ", 200)
+    if len(kp) >= 150 and len(kq) >= 150:
+        return kp + kq, "네이버 시총 순위"
+
+    # 2순위: 네이버 모바일 API
+    if len(kp) < 150:
+        kp = _fetch_naver_mobile_top_market("KOSPI", 200)
+    if len(kq) < 150:
+        kq = _fetch_naver_mobile_top_market("KOSDAQ", 200)
+    if len(kp) >= 120 and len(kq) >= 120:
+        return kp + kq, "네이버 모바일 시총 API"
+
+    # 3순위: FinanceDataReader KRX 목록
+    try:
+        krx_df = fdr.StockListing("KRX")
+        if krx_df is not None and not krx_df.empty and "Marcap" in krx_df.columns:
+            sector_map = {code: sec for code, _, _, sec, _ in FALLBACK_UNIVERSE}
+            out = []
+            for mkt in ("KOSPI", "KOSDAQ"):
+                sub = krx_df[krx_df["Market"] == mkt].sort_values(by="Marcap", ascending=False)
+                cnt = 0
+                for _, r in sub.iterrows():
+                    code = str(r.get("Code", "")).strip()
+                    name = str(r.get("Name", "")).strip()
+                    if not _is_valid_common_stock(code, name):
+                        continue
+                    marcap_tril = round(float(r.get("Marcap", 0)) / 1e12, 2)
+                    sec = str(r.get("Sector", "")).strip() or sector_map.get(code, mkt)
+                    out.append((code, name, mkt, sec, marcap_tril))
+                    cnt += 1
+                    if cnt >= 200:
+                        break
+            if len(out) >= 200:
+                return out, "KRX 공식 목록"
+    except Exception:
+        pass
+
+    return FALLBACK_UNIVERSE, "기본 대표 40종목(백업)"
+
+
 def classify_daily_regimes(df: pd.DataFrame) -> pd.DataFrame:
     """일별 이동평균선 위치와 추세를 기반으로 6단계 시장 국면을 분류합니다."""
     d = df.copy()
@@ -272,7 +560,7 @@ def count_consecutive_regime(series: pd.Series) -> int:
 
 
 def _fetch_naver_index_basic(code: str) -> dict | None:
-    """네이버 증권 기본 지수/선물 API에서 실시간 현재가·등락률·거래시각 조회 (실패 시 None)."""
+    """네이버 증권 기본 지수/선물 API에서 실시간 현재가·등락률·거래시각 조회."""
     url = f"https://m.stock.naver.com/api/index/{code}/basic"
     req = urllib.request.Request(
         url,
@@ -354,7 +642,7 @@ def _fetch_realtime_kr_index(key: str) -> dict | None:
     except Exception:
         pass
 
-    # 2순위: 네이버 금융 PC 지수 페이지 HTML (해외 서버 차단 없음)
+    # 2순위: 네이버 금융 PC 지수 페이지 HTML
     try:
         url = f"https://finance.naver.com/sise/sise_index.naver?code={key}"
         req = urllib.request.Request(url, headers=headers)
@@ -439,7 +727,6 @@ def load_index_data(refresh_slot: str = "") -> dict:
         except Exception:
             df = pd.DataFrame(columns=["Open", "High", "Low", "Close", "Volume"])
 
-        # 오전 9시 10분 이후(또는 최신 거래일 존재 시) 4중 안전망으로 오늘 날짜 및 실시간 지수 반영
         live = _fetch_realtime_kr_index(key)
         if live and not df.empty:
             t_date_str = live.get("trade_date", "")
@@ -490,7 +777,6 @@ def load_futures_data(refresh_slot: str = "") -> dict:
     start = (datetime.now(KST) - timedelta(days=400)).strftime("%Y-%m-%d")
     out = {}
 
-    # 1) 코스피200 기초지수(KS200) 일봉 + 네이버 선물 실시간(FUT) 조회
     ks200_df = pd.DataFrame()
     try:
         raw = fdr.DataReader("KS200", start)
@@ -527,7 +813,6 @@ def load_futures_data(refresh_slot: str = "") -> dict:
             "df": ks200_df,
         }
 
-    # 2) 코스닥150 기초지수(KQ150 / 대체 KODEX 코스닥150) 일봉 조회
     kq150_df = pd.DataFrame()
     for sym in ("KQ150", "229200"):
         try:
@@ -580,7 +865,6 @@ def load_krx_universe_data(
         code, name, market, sector, marcap_tril = item
         df = None
 
-        # 키움 공식 REST API 사용 활성화 시 ka10081 일봉 우선 조회
         if kiwoom_active:
             df = kiwoom_fetch_daily_chart(code, kw_token, kw_env)
             if df is not None and len(df) >= 60:
@@ -588,7 +872,6 @@ def load_krx_universe_data(
             else:
                 df = None
 
-        # 미연결 또는 일시 오류 시 기본 일봉 수집으로 안전 대체
         if df is None:
             for attempt in range(2):
                 try:
@@ -615,7 +898,6 @@ def load_krx_universe_data(
     rows = []
     above50_list = []
 
-    # 키움 API 초당 호출 제한 고려(4스레드) / 기본 수집(12스레드)
     workers = 4 if kiwoom_active else 12
     with ThreadPoolExecutor(max_workers=workers) as ex:
         results = list(ex.map(fetch_one, universe_items))
@@ -632,7 +914,6 @@ def load_krx_universe_data(
         close = float(last["Close"])
         pct = ((close - float(prev["Close"])) / max(1.0, float(prev["Close"]))) * 100
 
-        # 52주(약 250거래일) 고/저점 및 기간 수익률
         tail250 = df.tail(250)
         high52 = float(tail250["High"].max())
         low52 = float(tail250["Low"].min())
@@ -644,12 +925,10 @@ def load_krx_universe_data(
         ret3m = ((close - p60) / max(1.0, p60)) * 100
         ret6m = ((close - p120) / max(1.0, p120)) * 100
 
-        # ADR(20)% 및 최근 10일 변동폭(VCP/핸들 수축 근사)
         adr20 = float(((df["High"] - df["Low"]) / df["Low"].replace(0, np.nan) * 100).tail(20).mean())
         t10 = df.tail(10)
         vcp_range = ((float(t10["High"].max()) - float(t10["Low"].min())) / max(1.0, float(t10["High"].max()))) * 100
 
-        # 이동평균선 정배열 및 200일선 상승 여부
         s50 = float(last["SMA50"]) if pd.notna(last["SMA50"]) else close
         s150 = float(last["SMA150"]) if pd.notna(last["SMA150"]) else s50
         s200 = float(last["SMA200"]) if pd.notna(last["SMA200"]) else s150
@@ -658,7 +937,6 @@ def load_krx_universe_data(
         ma200_up = s200 > s200_prev
         ema_support = close >= min(float(last["EMA10"]), float(last["EMA20"])) * 0.985
 
-        # 거래대금(억원) & 최근 5일 거래량 감소 여부
         avg_val_eok = float((df["Close"] * df["Volume"]).tail(20).mean() / 1e8)
         vol_dry = float(df["Volume"].tail(5).mean()) < float(df["Volume"].tail(30).mean())
 
@@ -689,7 +967,6 @@ def load_krx_universe_data(
         summary_df["RS"] = (summary_df["RS점수원본"].rank(pct=True) * 99).round().astype(int).clip(1, 99)
         summary_df.drop(columns=["RS점수원본"], inplace=True)
 
-    # 시장 전체(수집 종목 기준) 50SMA 위 종목 비율 (%) 시계열
     if above50_list:
         breadth_df = pd.concat(above50_list, axis=1)
         breadth_pct = (breadth_df.mean(axis=1) * 100).dropna()
@@ -704,69 +981,27 @@ def load_krx_universe_data(
 
 
 # -----------------------------------------------------------------------------
-# 6. 사이트 전체 비밀번호 입장 잠금 & 메인 앱 실행
+# 5. 차트 생성 함수 & 전략 / 패턴 매칭
 # -----------------------------------------------------------------------------
-def render_site_login_gate() -> None:
-    """첫 화면 입장 시 비밀번호 인증을 통과해야만 사이트 및 데이터 로딩에 접근할 수 있습니다."""
-    if st.session_state.get("site_authenticated", False):
-        return
-
-    st.markdown(
-        """
-        <div style="max-width:420px; margin:72px auto 16px auto; padding:28px 26px 20px 26px;
-                    background:#f8f9fb; border:1px solid #e5e8eb; border-radius:18px; text-align:center;">
-          <div style="font-size:2rem; margin-bottom:6px;">🔐</div>
-          <div style="font-size:1.45rem; font-weight:800; color:#191f28; letter-spacing:-0.4px;">
-            바코드 지그미니!!
-          </div>
-          <div style="font-size:0.88rem; color:#6b7280; margin-top:6px;">
-            개인 전용 KRX 시장분석 &amp; 스크리너입니다.<br/>입장 비밀번호를 입력해 주세요.
-          </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    _, mid_col, _ = st.columns([1.2, 1.4, 1.2])
-    with mid_col:
-        with st.form("site_login_form", clear_on_submit=False):
-            pw_try = st.text_input("입장 비밀번호", type="password", placeholder="비밀번호를 입력하세요")
-            submitted = st.form_submit_button("🔓 입장하기", type="primary", use_container_width=True)
-            if submitted:
-                if pw_try == get_admin_password():
-                    st.session_state["site_authenticated"] = True
-                    st.session_state["is_unlocked"] = True
-                    st.rerun()
-                else:
-                    st.error("비밀번호가 일치하지 않습니다.")
-
-    st.stop()
-
-
-render_site_login_gate()
-inject_mobile_slider_longpress_guard()
-
-if "kw_use_api" not in st.session_state:
-    app_k, sec_k, _ = get_kiwoom_config()
-    st.session_state["kw_use_api"] = bool(app_k and sec_k)
-
-kw_appkey, kw_secretkey, kw_env = get_kiwoom_config()
-kw_token = ""
-kw_token_err = ""
-if st.session_state.get("kw_use_api", False) and kw_appkey and kw_secretkey:
-    kw_token, kw_token_err = kiwoom_issue_token(kw_appkey, kw_secretkey, kw_env)
-
-idx_refresh_slot, univ_refresh_slot = get_refresh_slots()
-
-with st.spinner("KRX 실제 지수·선물 및 코스피 200 + 코스닥 200(총 400종목) 데이터를 불러오는 중입니다... (최초 1회 약 25~40초 소요)"):
-    idx_data = load_index_data(idx_refresh_slot)
-    fut_data = load_futures_data(idx_refresh_slot)
-    hist_map, universe_df, breadth_pct, universe_source = load_krx_universe_data(
-        univ_refresh_slot,
-        use_kiwoom=bool(st.session_state.get("kw_use_api", False) and kw_token),
-        kw_token=kw_token,
-        kw_env=kw_env,
-    )
+def build_regime_timeline_fig(kospi_df: pd.DataFrame, kosdaq_df: pd.DataFrame, days: int) -> go.Figure:
+    """코스피·코스닥의 일별 시장 국면 타임라인 바 차트를 생성합니다."""
+    fig = go.Figure()
+    for base_y, label, df in [(1.0, "코스피", kospi_df), (0.0, "코스닥", kosdaq_df)]:
+        if df.empty:
+            continue
+        sub = df.tail(days)
+        colors = [REGIME_COLORS.get(r, "#94a3b8") for r in sub["Regime"]]
+        fig.add_trace(
+            go.Bar(
+                x=sub.index,
+                y=[0.76] * len(sub),
+                base=[base_y] * len(sub),
+                marker_color=colors,
+                marker_line_width=0,
+                customdata=sub["Regime"],
+                hovertemplate=f"{label} %{{x|%Y-%m-%d}}<br>국면: %{{customdata}}<extra></extra>",
+                showlegend=False,
+            )
         )
 
     fig.update_layout(
@@ -871,9 +1106,6 @@ def build_stock_candle_chart(df: pd.DataFrame, title: str, days: int = 120) -> g
     return fig
 
 
-# -----------------------------------------------------------------------------
-# 5. 3대 트레이더 전략 매칭률 계산 및 필터링
-# -----------------------------------------------------------------------------
 def score_strategies(
     df: pd.DataFrame,
     strategy: str,
@@ -899,7 +1131,7 @@ def score_strategies(
             pts += 1 if r["52주저점대비(%)"] >= 30 else 0
             pts += 1 if r["52주고점괴리(%)"] <= max_pullback else 0
             pts += 1 if (r["최근수축폭(%)"] <= 12 and r["RS"] >= min_rs) else 0
-        else:  # 크리스티안 쿨라메기 (브레이크아웃)
+        else:
             pts += 1 if r["3개월수익(%)"] >= 20 else 0
             pts += 1 if r["ADR(%)"] >= 3.5 else 0
             pts += 1 if r["EMA지지"] else 0
@@ -908,20 +1140,14 @@ def score_strategies(
         scores.append(int(round((pts / total) * 100)))
 
     res["매칭률(%)"] = scores
-
-    # 슬라이더 조건(RS & 고점 괴리/수축폭)에 맞춰 실제 종목 목록 필터링
     if strict_filter:
         if strategy == "크리스티안 쿨라메기 (브레이크아웃)":
             res = res[(res["RS"] >= min_rs) & (res["최근수축폭(%)"] <= max_pullback)]
         else:
             res = res[(res["RS"] >= min_rs) & (res["52주고점괴리(%)"] <= max_pullback)]
-
     return res.sort_values(by=["매칭률(%)", "RS"], ascending=[False, False])
 
 
-# -----------------------------------------------------------------------------
-# 5-2. 차트모양 검색기 (프리셋 패턴 + 피어슨/코사인 실제 KRX 일봉 매칭)
-# -----------------------------------------------------------------------------
 SHAPE_PRESETS = {
     "쌍바닥 (W자 반등)": [0.85, 0.25, 0.20, 0.58, 0.22, 0.26, 0.72, 0.92],
     "상승 후 눌림목 (N자)": [0.15, 0.42, 0.78, 0.56, 0.46, 0.62, 0.80, 0.95],
@@ -971,7 +1197,7 @@ def build_shape_match_chart(
     title: str,
     future_days: int = 0,
 ) -> go.Figure:
-    """실제 주가(Y축 가격, X축 YY.MM) + 그린 패턴(점선) + 거래대금 + 과거 이후 궤적을 그립니다."""
+    """실제 주가 + 그린 패턴(점선) + 거래대금 + 과거 이후 궤적을 그립니다."""
     end_idx = start_idx + period
     total_end = min(len(df), end_idx + future_days)
     sub_all = df.iloc[start_idx:total_end]
@@ -993,7 +1219,6 @@ def build_shape_match_chart(
         ),
         row=1, col=1,
     )
-
     fig.add_trace(
         go.Scatter(
             x=sub_match.index,
@@ -1044,14 +1269,6 @@ def build_shape_match_chart(
     fig.update_yaxes(side="right", showticklabels=False, showgrid=False, row=2, col=1)
     fig.update_xaxes(tickformat="%y.%m", showgrid=False, row=2, col=1)
     return fig
-
-
-def get_admin_password() -> str:
-    """Streamlit Secrets에 ADMIN_PASSWORD가 있으면 사용하고, 없으면 기본값을 반환합니다."""
-    try:
-        return str(st.secrets.get("ADMIN_PASSWORD", DEFAULT_ADMIN_PW))
-    except Exception:
-        return DEFAULT_ADMIN_PW
 
 
 def render_chart(fig: go.Figure) -> None:
@@ -1170,7 +1387,6 @@ def inject_mobile_slider_longpress_guard() -> None:
                     const slider = e.target && e.target.closest ? e.target.closest('[data-testid="stSlider"]') : null;
                     if (!slider || slider.__lpUnlocked) return;
 
-                    // BaseWeb의 즉시 반응만 차단하고 브라우저 기본 세로 스크롤(pan-y)은 그대로 통과
                     e.stopImmediatePropagation();
                     lastBlockedTouchTs = Date.now();
                     clearHold();
@@ -1237,16 +1453,69 @@ def inject_mobile_slider_longpress_guard() -> None:
 
 
 # -----------------------------------------------------------------------------
-# 6. 메인 앱 실행 및 내비게이션
+# 6. 사이트 전체 입장 비밀번호 잠금 & 메인 앱 실행
 # -----------------------------------------------------------------------------
+def render_site_login_gate() -> None:
+    """첫 화면 입장 시 비밀번호 인증을 통과해야만 사이트 및 데이터 로딩에 접근할 수 있습니다."""
+    if st.session_state.get("site_authenticated", False):
+        return
+
+    st.markdown(
+        """
+        <div style="max-width:420px; margin:72px auto 16px auto; padding:28px 26px 20px 26px;
+                    background:#f8f9fb; border:1px solid #e5e8eb; border-radius:18px; text-align:center;">
+          <div style="font-size:2rem; margin-bottom:6px;">🔐</div>
+          <div style="font-size:1.45rem; font-weight:800; color:#191f28; letter-spacing:-0.4px;">
+            바코드 지그미니!!
+          </div>
+          <div style="font-size:0.88rem; color:#6b7280; margin-top:6px;">
+            개인 전용 KRX 시장분석 &amp; 스크리너입니다.<br/>입장 비밀번호를 입력해 주세요.
+          </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    _, mid_col, _ = st.columns([1.2, 1.4, 1.2])
+    with mid_col:
+        with st.form("site_login_form", clear_on_submit=False):
+            pw_try = st.text_input("입장 비밀번호", type="password", placeholder="비밀번호를 입력하세요")
+            submitted = st.form_submit_button("🔓 입장하기", type="primary", use_container_width=True)
+            if submitted:
+                if pw_try == get_admin_password():
+                    st.session_state["site_authenticated"] = True
+                    st.session_state["is_unlocked"] = True
+                    st.rerun()
+                else:
+                    st.error("비밀번호가 일치하지 않습니다.")
+
+    st.stop()
+
+
+render_site_login_gate()
 inject_mobile_slider_longpress_guard()
+
+if "kw_use_api" not in st.session_state:
+    app_k, sec_k, _ = get_kiwoom_config()
+    st.session_state["kw_use_api"] = bool(app_k and sec_k)
+
+kw_appkey, kw_secretkey, kw_env = get_kiwoom_config()
+kw_token = ""
+kw_token_err = ""
+if st.session_state.get("kw_use_api", False) and kw_appkey and kw_secretkey:
+    kw_token, kw_token_err = kiwoom_issue_token(kw_appkey, kw_secretkey, kw_env)
 
 idx_refresh_slot, univ_refresh_slot = get_refresh_slots()
 
 with st.spinner("KRX 실제 지수·선물 및 코스피 200 + 코스닥 200(총 400종목) 데이터를 불러오는 중입니다... (최초 1회 약 25~40초 소요)"):
     idx_data = load_index_data(idx_refresh_slot)
     fut_data = load_futures_data(idx_refresh_slot)
-    hist_map, universe_df, breadth_pct, universe_source = load_krx_universe_data(univ_refresh_slot)
+    hist_map, universe_df, breadth_pct, universe_source = load_krx_universe_data(
+        univ_refresh_slot,
+        use_kiwoom=bool(st.session_state.get("kw_use_api", False) and kw_token),
+        kw_token=kw_token,
+        kw_env=kw_env,
+    )
 
 kospi_df = idx_data.get("KOSPI", pd.DataFrame())
 kosdaq_df = idx_data.get("KOSDAQ", pd.DataFrame())
@@ -1256,7 +1525,6 @@ live_badge_txt = f" {live_time_str} 실시간" if live_time_str else ""
 n_kospi = int((universe_df["시장"] == "KOSPI").sum()) if not universe_df.empty else 0
 n_kosdaq = int((universe_df["시장"] == "KOSDAQ").sum()) if not universe_df.empty else 0
 
-# 상단 헤더 (제목 + 개인 블로그 링크 + 데이터 기준일 및 실제 로드 종목 수)
 st.markdown(
     f'<div class="main-title">바코드 지그미니!! '
     f'<a class="blog-link" href="{BLOG_URL}" target="_blank" rel="noopener noreferrer">{BLOG_LABEL} ↗</a>'
@@ -1264,7 +1532,6 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# 만약 일시적 네트워크 오류로 400종목이 다 로드되지 않았을 경우 즉시 재시도 안내 표시
 if len(universe_df) < 150:
     warn_c1, warn_c2 = st.columns([4, 1])
     with warn_c1:
@@ -1274,19 +1541,17 @@ if len(universe_df) < 150:
             st.cache_data.clear()
             st.rerun()
 
-# 상단 버튼형 탭 메뉴 + 우측 🔒 관리자 잠금 버튼
 if "view" not in st.session_state:
     st.session_state["view"] = "시장 상황"
 if "is_unlocked" not in st.session_state:
-    st.session_state["is_unlocked"] = False
+    st.session_state["is_unlocked"] = True
 if "research_memo" not in st.session_state:
     st.session_state["research_memo"] = "오늘 시장 주도주 및 매매 복기 메모를 자유롭게 기록하세요."
 if "chart_zoom_lock" not in st.session_state:
     st.session_state["chart_zoom_lock"] = True
 
-nav_cols = st.columns([0.85, 1.15, 0.95, 0.9, 1.4, 1.15, 0.85, 1.75])
+nav_cols = st.columns([0.85, 1.15, 0.95, 0.9, 1.4, 1.15, 1.05, 1.65])
 
-# 🏠 홈 버튼 (언제든 첫 화면 '시장 상황'으로 이동)
 with nav_cols[0]:
     if st.button("🏠 홈", key="nav_home", type="secondary", use_container_width=True, help="첫 화면(시장 상황)으로 이동"):
         st.session_state["view"] = "시장 상황"
@@ -1299,15 +1564,12 @@ for col, v_name in zip(nav_cols[1:6], views):
         st.session_state["view"] = v_name
         st.rerun()
 
-# 🔒 잠금 / 키움 API 설정 & 개인 연구 탭 버튼
 with nav_cols[6]:
-    lock_label = "🔑 설정/API"
     lock_type = "primary" if st.session_state["view"] == "연구" else "secondary"
-    if st.button(lock_label, key="nav_lock", type=lock_type, use_container_width=True, help="키움증권 공식 REST API 연동, 사이트 잠금 및 연구 노트"):
+    if st.button("🔑 설정/API", key="nav_lock", type=lock_type, use_container_width=True, help="키움증권 공식 REST API 연동, 사이트 잠금 및 연구 노트"):
         st.session_state["view"] = "연구"
         st.rerun()
 
-# 📱 모바일 차트 확대 잠금 / 허용 전환 버튼
 with nav_cols[7]:
     z_label = "📱 차트 잠금중" if st.session_state["chart_zoom_lock"] else "🔍 차트 확대허용"
     z_help = "잠금 시 모바일 스크롤 중 오작동 확대를 막습니다. 확대 허용 시 두 번 터치 또는 🏠 버튼으로 초기화됩니다."
@@ -1318,7 +1580,7 @@ with nav_cols[7]:
 st.markdown("<hr style='margin: 10px 0 20px 0; border-color: #eceff3;'/>", unsafe_allow_html=True)
 
 # -----------------------------------------------------------------------------
-# VIEW 1: 시장 · 시장 상황
+# VIEW 1: 시장 상황
 # -----------------------------------------------------------------------------
 if st.session_state["view"] == "시장 상황":
     st.markdown(f"#### 지금 시장 <span style='font-size:0.9rem; color:#6b7280; font-weight:500;'>{latest_date} 기준</span>", unsafe_allow_html=True)
@@ -1367,7 +1629,6 @@ if st.session_state["view"] == "시장 상황":
     with c2:
         st.markdown(f'<div class="market-card">{render_index_block("코스닥", kosdaq_df)}</div>', unsafe_allow_html=True)
 
-    # 코스피200 선물 & 코스닥150 선물 현황 카드
     st.markdown("#### 선물 현황 <span style='font-size:0.88rem; color:#6b7280; font-weight:500;'>코스피200 · 코스닥150</span>", unsafe_allow_html=True)
 
     def render_futures_block(item: dict | None, fallback_title: str) -> str:
@@ -1415,22 +1676,18 @@ if st.session_state["view"] == "시장 상황":
     with fc2:
         st.markdown(f'<div class="market-card">{render_futures_block(fut_data.get("KOSDAQ150"), "코스닥150 선물")}</div>', unsafe_allow_html=True)
 
-    # 흐름 기간 선택
     st.markdown("#### 흐름")
     period_label = st.selectbox("기간 선택", ["최근 1년", "최근 6개월", "최근 3개월"], label_visibility="collapsed", index=0)
     days_map = {"최근 1년": 250, "최근 6개월": 125, "최근 3개월": 60}
     days = days_map[period_label]
 
-    # 국면 범례
     legend_html = "".join(
         f'<span class="legend-chip" style="background:{REGIME_COLORS[r]};">{r}</span>' for r in REGIME_ORDER
     )
     st.markdown(f'<div class="regime-legend"><strong>국면:</strong> {legend_html}</div>', unsafe_allow_html=True)
 
-    # 국면 타임라인 바
     render_chart(build_regime_timeline_fig(kospi_df, kosdaq_df, days))
 
-    # 하단 2컬럼 차트 (지수 추세 / 50SMA 위 종목 %)
     ch1, ch2 = st.columns(2)
     with ch1:
         target_idx = st.radio("지수 차트 선택", ["코스피", "코스닥", "코스피200 선물", "코스닥150 선물"], horizontal=True, label_visibility="collapsed")
@@ -1451,7 +1708,7 @@ if st.session_state["view"] == "시장 상황":
             render_chart(build_breadth_chart(breadth_pct, days))
 
 # -----------------------------------------------------------------------------
-# VIEW 2: 스크리너 (윌리엄 오닐 / 마크 미너비니 / 쿨라메기)
+# VIEW 2: 스크리너
 # -----------------------------------------------------------------------------
 elif st.session_state["view"] == "스크리너":
     st.markdown("#### 🔍 3대 전설적 트레이더 KRX 실시간 스크리너")
@@ -1493,7 +1750,6 @@ elif st.session_state["view"] == "스크리너":
             hide_index=True,
         )
 
-        # 1개 상세 보기 / 상위 6개 / 상위 12개 멀티 차트 선택
         chart_view_mode = st.radio(
             "차트 보기 방식",
             ["1개 상세 보기", "상위 6개 모아보기", "상위 12개 모아보기"],
@@ -1525,7 +1781,7 @@ elif st.session_state["view"] == "스크리너":
                     render_chart(build_stock_candle_chart(hist_map[code], m_title, 120))
 
 # -----------------------------------------------------------------------------
-# VIEW 3: 차트북 (상위 주도주 2열 멀티 차트)
+# VIEW 3: 차트북
 # -----------------------------------------------------------------------------
 elif st.session_state["view"] == "차트북":
     st.markdown(
@@ -1562,7 +1818,7 @@ elif st.session_state["view"] == "차트북":
             render_chart(build_stock_candle_chart(hist_map[code], title, 100))
 
 # -----------------------------------------------------------------------------
-# VIEW 4: 차트모양 검색기 (실제 KRX 일봉 데이터 기반 패턴 매칭)
+# VIEW 4: 차트모양 검색기
 # -----------------------------------------------------------------------------
 elif st.session_state["view"] == "차트모양 검색기":
     st.markdown(
@@ -1735,8 +1991,6 @@ elif st.session_state["view"] == "엑셀 내보내기":
     )
     st.dataframe(universe_df, use_container_width=True, hide_index=True)
 
-# -----------------------------------------------------------------------------
-# VIEW 6: 🔒 비밀번호 잠금 & 개인 연구 노트
 # -----------------------------------------------------------------------------
 # VIEW 6: 🔑 키움증권 공식 REST API 연동 & 사이트 잠금 · 연구 노트
 # -----------------------------------------------------------------------------
