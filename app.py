@@ -335,6 +335,54 @@ def kiwoom_fetch_daily_chart(code: str, token: str, env: str = "mock") -> pd.Dat
             if len(dt_str) != 8:
                 continue
             parsed.append({
+                "Date": pd.to_datetime(dt_str, format="%Y%m%d"),
+                "Open": _clean_kiwoom_num(r.get("open_pric")),
+                "High": _clean_kiwoom_num(r.get("high_pric")),
+                "Low": _clean_kiwoom_num(r.get("low_pric")),
+                "Close": _clean_kiwoom_num(r.get("cur_prc")),
+                "Volume": _clean_kiwoom_num(r.get("trde_qty")),
+            })
+        if not parsed:
+            return None
+        df = pd.DataFrame(parsed).set_index("Date").sort_index()
+        df = df[df["Close"] > 0]
+        return df[["Open", "High", "Low", "Close", "Volume"]].dropna()
+    except Exception:
+        return None
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def get_server_outbound_ip() -> str:
+    """키움 REST API IP 등록 안내를 위해 현재 서버의 외부 IP를 조회합니다."""
+    try:
+        with urllib.request.urlopen("https://api.ipify.org", timeout=4) as resp:
+            return resp.read().decode("utf-8").strip()
+    except Exception:
+        return "확인 불가"
+
+
+# -----------------------------------------------------------------------------
+# 4. KRX 400종목 시총 수집 & 실시간 지수·선물 데이터 로더
+# -----------------------------------------------------------------------------
+def _is_valid_common_stock(code: str, name: str) -> bool:
+    """ETF, ETN, 스팩, 우선주, 리츠 등을 제외하고 일반 보통주만 선별합니다."""
+    if not re.fullmatch(r"\d{6}", code):
+        return False
+    if not code.endswith("0"):
+        return False
+    exclude_kw = (
+        "스팩", "SPAC", "ETF", "ETN", "리츠", "REIT", "인버스", "레버리지",
+        "KODEX", "TIGER", "KBSTAR", "RISE", "ACE", "SOL", "ARIRANG", "PLUS",
+        "HANARO", "KOSEF", "KINDEX", "TIMEFOLIO", "WOORI", "우B", "우C", "선물", "채권",
+    )
+    up_name = name.upper()
+    if any(kw in up_name for kw in exclude_kw):
+        return False
+    if name.endswith("우") or name.endswith("우B"):
+        return False
+    return True
+
+
 def _fetch_naver_mobile_top_market(market_label: str, limit: int = 200) -> list[tuple]:
     """네이버 모바일 시가총액 JSON API에서 보통주 상위 limit 종목을 수집합니다. (해외 서버 차단 방지 1순위)"""
     headers = {
