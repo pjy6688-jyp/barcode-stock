@@ -520,24 +520,143 @@ def _fetch_realtime_kr_index(key: str) -> dict | None:
 
     return None
 
-        local_dt = str(data.get("localTradedAt", "")).strip()
-        trade_date = local_dt[:10] if len(local_dt) >= 10 else ""
-        trade_time = local_dt[11:16] if len(local_dt) >= 16 else ""
 
-        return {
-            "price": price,
-            "open": _parse_num(data.get("openPrice"), price),
-            "high": _parse_num(data.get("highPrice"), price),
-            "low": _parse_num(data.get("lowPrice"), price),
-            "volume": _parse_num(data.get("accumulatedTradingVolume"), 0.0),
-            "diff": _parse_num(data.get("compareToPreviousClosePrice"), 0.0),
-            "pct": _parse_num(data.get("fluctuationsRatio"), 0.0),
-            "trade_date": trade_date,
-            "trade_time": trade_time,
-            "name": data.get("stockName", code),
-        }
+def _parse_num(val, default: float = 0.0) -> float:
+    """콤마나 기호가 섞인 숫자 문자열을 안전하게 실수로 변환합니다."""
+    s = str(val or "").replace(",", "").replace("+", "").strip()
+    try:
+        return float(s) if s else default
     except Exception:
-        return None
+        return default
+
+
+def _fetch_naver_index_basic(code: str) -> dict | None:
+    """네이버 모바일 증권 API에서 지수·선물 기본 시세를 조회합니다."""
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Referer": "https://m.stock.naver.com/",
+    }
+    urls = (
+        [f"https://m.stock.naver.com/api/futures/{code}/basic", f"https://m.stock.naver.com/api/index/{code}/basic"]
+        if code == "FUT"
+        else [f"https://m.stock.naver.com/api/index/{code}/basic"]
+    )
+    for url in urls:
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            price = _parse_num(data.get("closePrice") or data.get("nowPrice") or data.get("price"), 0.0)
+            if price <= 0:
+                continue
+
+            local_dt = str(data.get("localTradedAt", "")).strip()
+            trade_date = local_dt[:10] if len(local_dt) >= 10 else ""
+            trade_time = local_dt[11:16] if len(local_dt) >= 16 else ""
+
+            return {
+                "price": price,
+                "open": _parse_num(data.get("openPrice"), price),
+                "high": _parse_num(data.get("highPrice"), price),
+                "low": _parse_num(data.get("lowPrice"), price),
+                "volume": _parse_num(data.get("accumulatedTradingVolume"), 0.0),
+                "diff": _parse_num(data.get("compareToPreviousClosePrice"), 0.0),
+                "pct": _parse_num(data.get("fluctuationsRatio"), 0.0),
+                "trade_date": trade_date,
+                "trade_time": trade_time,
+                "name": data.get("stockName", code),
+            }
+        except Exception:
+            continue
+    return None
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def get_top400_krx_universe(refresh_slot: str = "") -> tuple[list[tuple], str]:
+    """코스피 상위 200 + 코스닥 상위 200 (총 400종목) 보통주 목록을 수집합니다."""
+    # 1순위: 네이버 PC 시가총액 순위
+    try:
+        kp = _fetch_naver_sise_top_market(0, "KOSPI", 200)
+        kq = _fetch_naver_sise_top_market(1, "KOSDAQ", 200)
+        if len(kp) + len(kq) >= 180:
+            return kp + kq, "네이버 시총 순위"
+    except Exception:
+        pass
+
+    # 2순위: FinanceDataReader KRX 전체 목록
+    try:
+        listing = fdr.StockListing("KRX")
+        if listing is not None and not listing.empty:
+            sector_map = {code: sec for code, _, _, sec, _ in FALLBACK_UNIVERSE}
+            out = []
+            for mkt in ("KOSPI", "KOSDAQ"):
+                sub = listing[listing["Market"] == mkt].copy()
+                if "Marcap" in sub.columns:
+                    sub = sub.sort_values("Marcap", ascending=False)
+                cnt = 0
+                for _, r in sub.iterrows():
+                    code = str(r.get("Code", "")).strip()
+                    name = str(r.get("Name", "")).strip()
+                    if not _is_valid_common_stock(code, name):
+                        continue
+                    marcap = round(float(r.get("Marcap", 0) or 0) / 1e12, 2)
+                    out.append((code, name, mkt, sector_map.get(code, mkt), marcap))
+                    cnt += 1
+                    if cnt >= 200:
+                        break
+            if len(out) >= 180:
+                return out, "KRX 공식 목록"
+    except Exception:
+        pass
+
+    return FALLBACK_UNIVERSE, "기본 40종목"
+
+
+def classify_daily_regimes(df: pd.DataFrame) -> pd.DataFrame:
+    """이동평균선(20EMA, 50SMA, 150SMA)과 거래량으로 일별 시장 국면 및 분산일을 분류합니다."""
+    out = df.copy()
+    out["EMA20"] = out["Close"].ewm(span=20, adjust=False).mean()
+    out["SMA50"] = out["Close"].rolling(50).mean()
+    out["SMA150"] = out["Close"].rolling(150).mean()
+    out["PctChg"] = out["Close"].pct_change() * 100.0
+    out["DistDay"] = (out["PctChg"] <= -0.2) & (out["Volume"] > out["Volume"].shift(1))
+
+    regimes = []
+    for _, row in out.iterrows():
+        c = float(row["Close"])
+        e20 = float(row["EMA20"]) if pd.notna(row["EMA20"]) else c
+        s50 = float(row["SMA50"]) if pd.notna(row["SMA50"]) else e20
+        s150 = float(row["SMA150"]) if pd.notna(row["SMA150"]) else s50
+
+        if c >= e20 and c >= s50 and e20 >= s50 and c >= s150:
+            regimes.append("강한 상승")
+        elif c >= s50 and c >= s150 and c < e20:
+            regimes.append("상승 속 눌림")
+        elif c < s50 and c >= s150 and c < e20:
+            regimes.append("조정")
+        elif c >= e20 and (c < s50 or c < s150):
+            regimes.append("반등 시도")
+        elif c < e20 and c < s50 and c >= s150 * 0.97:
+            regimes.append("추세 이탈")
+        else:
+            regimes.append("하락")
+
+    out["Regime"] = regimes
+    return out
+
+
+def count_consecutive_regime(regime_series: pd.Series) -> int:
+    """최근 시장 국면이 연속 몇 거래일째 유지 중인지 계산합니다."""
+    if regime_series.empty:
+        return 0
+    latest = regime_series.iloc[-1]
+    cnt = 0
+    for val in reversed(regime_series.tolist()):
+        if val == latest:
+            cnt += 1
+        else:
+            break
+    return cnt
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
@@ -808,6 +927,384 @@ def load_krx_universe_data(
         source_label = f"키움 공식 REST API({env_txt}, {kiwoom_hit_cnt}종목)"
 
     return hist_map, summary_df, breadth_pct, source_label
+
+
+# -----------------------------------------------------------------------------
+# 5. 모바일 보호, 차트 빌더, 스크리너 점수 & 차트모양 검색기 유틸
+# -----------------------------------------------------------------------------
+def inject_mobile_slider_longpress_guard() -> None:
+    """모바일 터치 스크롤 시 슬라이더가 의도치 않게 움직이지 않도록 0.3초 길게 누르기 보호를 적용합니다."""
+    components.html(
+        """
+        <script>
+        (function() {
+          const doc = window.parent && window.parent.document;
+          if (!doc || doc.__lpSliderGuardInstalled) return;
+          doc.__lpSliderGuardInstalled = true;
+
+          let timer = null;
+          let unlocked = false;
+          let activeSlider = null;
+          let startX = 0, startY = 0;
+
+          function clearGuard() {
+            if (timer) { clearTimeout(timer); timer = null; }
+            if (activeSlider) { activeSlider.classList.remove("lp-slider-active"); }
+            unlocked = false;
+            activeSlider = null;
+          }
+
+          doc.addEventListener("pointerdown", function(e) {
+            if (e.pointerType !== "touch") return;
+            const slider = e.target.closest('[data-testid="stSlider"]');
+            if (!slider) return;
+            if (unlocked && activeSlider === slider) return;
+
+            startX = e.clientX;
+            startY = e.clientY;
+            activeSlider = slider;
+            e.stopPropagation();
+
+            timer = setTimeout(function() {
+              unlocked = true;
+              if (activeSlider) activeSlider.classList.add("lp-slider-active");
+              if (navigator.vibrate) { try { navigator.vibrate(25); } catch(_) {} }
+            }, 300);
+          }, true);
+
+          doc.addEventListener("pointermove", function(e) {
+            if (e.pointerType !== "touch" || !activeSlider) return;
+            if (!unlocked) {
+              if (Math.hypot(e.clientX - startX, e.clientY - startY) > 10) {
+                clearGuard();
+              }
+              e.stopPropagation();
+            }
+          }, true);
+
+          doc.addEventListener("pointerup", function(e) {
+            if (e.pointerType === "touch") clearGuard();
+          }, true);
+          doc.addEventListener("pointercancel", function() { clearGuard(); }, true);
+        })();
+        </script>
+        """,
+        height=0,
+        width=0,
+    )
+
+
+def render_chart(fig: go.Figure) -> None:
+    """모바일 잠금/확대허용 상태에 맞춰 모든 Plotly 차트를 안전하게 렌더링합니다."""
+    locked = bool(st.session_state.get("chart_zoom_lock", True))
+    if locked:
+        fig.update_xaxes(fixedrange=True)
+        fig.update_yaxes(fixedrange=True)
+        fig.update_layout(dragmode=False)
+        cfg = {"displayModeBar": False, "scrollZoom": False, "doubleClick": "reset+autosize"}
+    else:
+        fig.update_xaxes(fixedrange=False)
+        fig.update_yaxes(fixedrange=False)
+        cfg = {"displayModeBar": True, "scrollZoom": False, "doubleClick": "reset+autosize"}
+    st.plotly_chart(fig, use_container_width=True, config=cfg)
+
+
+def build_regime_timeline_fig(kospi_df: pd.DataFrame, kosdaq_df: pd.DataFrame, days: int) -> go.Figure:
+    """코스피·코스닥의 일별 시장 국면 변화를 색상 타임라인으로 시각화합니다."""
+    fig = go.Figure()
+    for row_idx, (label, df) in enumerate([("코스닥", kosdaq_df), ("코스피", kospi_df)]):
+        if df is None or df.empty:
+            continue
+        sub = df.tail(days)
+        colors = [REGIME_COLORS.get(r, "#94a3b8") for r in sub["Regime"]]
+        hover = [f"{label} · {d.strftime('%Y-%m-%d')}<br>국면: {r}<br>종가: {c:,.2f}" for d, r, c in zip(sub.index, sub["Regime"], sub["Close"])]
+        fig.add_trace(
+            go.Bar(
+                x=sub.index,
+                y=[0.78] * len(sub),
+                base=[row_idx] * len(sub),
+                marker=dict(color=colors, line=dict(width=0)),
+                hovertext=hover,
+                hoverinfo="text",
+                showlegend=False,
+            )
+        )
+    fig.update_layout(
+        height=135,
+        barmode="overlay",
+        bargap=0.0,
+        margin=dict(l=12, r=12, t=8, b=24),
+        plot_bgcolor="#ffffff",
+        paper_bgcolor="#ffffff",
+        yaxis=dict(tickvals=[0.39, 1.39], ticktext=["코스닥", "코스피"], range=[-0.05, 1.95], showgrid=False),
+        xaxis=dict(showgrid=False),
+    )
+    return fig
+
+
+def build_index_chart(df: pd.DataFrame, title: str, days: int) -> go.Figure:
+    """지수/선물 종가 및 20EMA · 50SMA · 150SMA 추세 차트를 생성합니다."""
+    sub = df.tail(days)
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=sub.index, y=sub["Close"], name="종가", line=dict(color="#191f28", width=2.2)))
+    if "EMA20" in sub.columns:
+        fig.add_trace(go.Scatter(x=sub.index, y=sub["EMA20"], name="20EMA", line=dict(color="#10b981", width=1.3)))
+    if "SMA50" in sub.columns:
+        fig.add_trace(go.Scatter(x=sub.index, y=sub["SMA50"], name="50SMA", line=dict(color="#3b82f6", width=1.3)))
+    if "SMA150" in sub.columns:
+        fig.add_trace(go.Scatter(x=sub.index, y=sub["SMA150"], name="150SMA", line=dict(color="#ef4444", width=1.3, dash="dot")))
+    fig.update_layout(
+        title=dict(text=title, font=dict(size=14, color="#191f28")),
+        height=310,
+        margin=dict(l=10, r=10, t=36, b=20),
+        plot_bgcolor="#ffffff",
+        paper_bgcolor="#ffffff",
+        legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="right", x=1),
+        yaxis=dict(showgrid=True, gridcolor="#f1f5f9"),
+        xaxis=dict(showgrid=False),
+    )
+    return fig
+
+
+def build_breadth_chart(breadth_pct: pd.Series, days: int) -> go.Figure:
+    """분석 대상 종목 중 50일 이동평균선 상회 비율(%) 추이 차트를 생성합니다."""
+    sub = breadth_pct.tail(days)
+    fig = go.Figure()
+    fig.add_trace(
+        go.Scatter(
+            x=sub.index,
+            y=sub.values,
+            name="50일선 상회 비율(%)",
+            line=dict(color="#4f46e5", width=2.2),
+            fill="tozeroy",
+            fillcolor="rgba(79, 70, 229, 0.08)",
+        )
+    )
+    fig.add_hline(y=80, line_dash="dash", line_color="#e11d48", annotation_text="과열 (80%)")
+    fig.add_hline(y=20, line_dash="dash", line_color="#2563eb", annotation_text="과매도 (20%)")
+    fig.update_layout(
+        title=dict(text="시장 폭 (50SMA 상회 종목 비율 %)", font=dict(size=14, color="#191f28")),
+        height=310,
+        margin=dict(l=10, r=10, t=36, b=20),
+        plot_bgcolor="#ffffff",
+        paper_bgcolor="#ffffff",
+        yaxis=dict(range=[0, 100], showgrid=True, gridcolor="#f1f5f9"),
+        xaxis=dict(showgrid=False),
+    )
+    return fig
+
+
+def build_stock_candle_chart(df: pd.DataFrame, title: str, days: int = 120) -> go.Figure:
+    """개별 종목 일봉 캔들차트(20EMA/50SMA/150SMA)와 거래량 막대 서브플롯을 생성합니다."""
+    sub = df.tail(days).copy()
+    x_labels = [d.strftime("%y-%m-%d") for d in sub.index]
+    vol_colors = ["#e11d48" if c >= o else "#2563eb" for o, c in zip(sub["Open"], sub["Close"])]
+
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.04, row_heights=[0.74, 0.26])
+    fig.add_trace(
+        go.Candlestick(
+            x=x_labels,
+            open=sub["Open"],
+            high=sub["High"],
+            low=sub["Low"],
+            close=sub["Close"],
+            increasing_line_color="#e11d48",
+            increasing_fillcolor="#e11d48",
+            decreasing_line_color="#2563eb",
+            decreasing_fillcolor="#2563eb",
+            name="일봉",
+            showlegend=False,
+        ),
+        row=1,
+        col=1,
+    )
+    if "EMA20" in sub.columns:
+        fig.add_trace(go.Scatter(x=x_labels, y=sub["EMA20"], name="20EMA", line=dict(color="#10b981", width=1.2)), row=1, col=1)
+    if "SMA50" in sub.columns:
+        fig.add_trace(go.Scatter(x=x_labels, y=sub["SMA50"], name="50SMA", line=dict(color="#3b82f6", width=1.2)), row=1, col=1)
+    if "SMA150" in sub.columns:
+        fig.add_trace(go.Scatter(x=x_labels, y=sub["SMA150"], name="150SMA", line=dict(color="#f59e0b", width=1.2)), row=1, col=1)
+
+    fig.add_trace(go.Bar(x=x_labels, y=sub["Volume"], marker_color=vol_colors, name="거래량", showlegend=False), row=2, col=1)
+
+    tick_step = max(1, len(x_labels) // 6)
+    fig.update_layout(
+        title=dict(text=title, font=dict(size=13, color="#191f28")),
+        height=330,
+        margin=dict(l=8, r=8, t=34, b=20),
+        plot_bgcolor="#ffffff",
+        paper_bgcolor="#ffffff",
+        xaxis_rangeslider_visible=False,
+        legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="right", x=1, font=dict(size=10)),
+    )
+    fig.update_xaxes(type="category", nticks=6, tickvals=x_labels[::tick_step], showgrid=False)
+    fig.update_yaxes(showgrid=True, gridcolor="#f1f5f9")
+    return fig
+
+
+def score_strategies(
+    df: pd.DataFrame,
+    strategy: str,
+    min_rs: int,
+    max_pullback: float,
+    strict_filter: bool = True,
+) -> pd.DataFrame:
+    """3대 전설적 트레이더 전략별 매칭률(%)을 계산하고 필터링합니다."""
+    if df.empty:
+        return df.copy()
+    out = df.copy()
+    scores = []
+
+    for _, r in out.iterrows():
+        rs = float(r["RS"])
+        from_high = float(r["52주고점괴리(%)"])
+        from_low = float(r["52주저점대비(%)"])
+        vcp = float(r["최근수축폭(%)"])
+        adr = float(r["ADR(%)"])
+        ret3m = float(r["3개월수익(%)"])
+
+        if "오닐" in strategy:
+            checks = [
+                1.0 if from_low >= 30 else (0.5 if from_low >= 20 else 0.0),
+                1.0 if from_high <= max_pullback else (0.4 if from_high <= max_pullback + 8 else 0.0),
+                1.0 if vcp <= 15 else (0.5 if vcp <= 22 else 0.0),
+                1.0 if bool(r["거래량감소"]) else 0.3,
+                1.0 if rs >= min_rs else (0.5 if rs >= min_rs - 8 else 0.0),
+            ]
+        elif "미너비니" in strategy:
+            checks = [
+                1.0 if bool(r["정배열"]) else 0.0,
+                1.0 if bool(r["200일상승"]) else 0.3,
+                1.0 if from_low >= 30 else (0.5 if from_low >= 20 else 0.0),
+                1.0 if from_high <= max_pullback else 0.3,
+                1.0 if vcp <= min(12.0, max_pullback) else (0.5 if vcp <= 16 else 0.0),
+                1.0 if rs >= min_rs else (0.5 if rs >= min_rs - 8 else 0.0),
+            ]
+        else:
+            checks = [
+                1.0 if ret3m >= 25 else (0.5 if ret3m >= 15 else 0.0),
+                1.0 if adr >= 3.5 else (0.5 if adr >= 2.5 else 0.0),
+                1.0 if bool(r["EMA지지"]) else 0.2,
+                1.0 if vcp <= max_pullback else (0.5 if vcp <= max_pullback + 6 else 0.0),
+                1.0 if rs >= min_rs else (0.5 if rs >= min_rs - 8 else 0.0),
+            ]
+        scores.append(int(round((sum(checks) / len(checks)) * 100)))
+
+    out["매칭률(%)"] = scores
+    if strict_filter:
+        if "쿨라메기" in strategy:
+            out = out[(out["RS"] >= min_rs) & (out["최근수축폭(%)"] <= max_pullback)]
+        else:
+            out = out[(out["RS"] >= min_rs) & (out["52주고점괴리(%)"] <= max_pullback)]
+
+    return out.sort_values(by=["매칭률(%)", "RS"], ascending=[False, False])
+
+
+SHAPE_PRESETS = {
+    "상승 후 눌림목 (N자)": [0.15, 0.35, 0.70, 0.85, 0.55, 0.50, 0.72, 0.90],
+    "쌍바닥 (W자 반등)": [0.80, 0.35, 0.15, 0.55, 0.45, 0.18, 0.62, 0.88],
+    "컵 위드 핸들": [0.80, 0.42, 0.20, 0.25, 0.55, 0.78, 0.66, 0.92],
+    "박스권 횡보 후 돌파": [0.25, 0.32, 0.24, 0.30, 0.26, 0.34, 0.65, 0.92],
+    "급락 후 V자 반등": [0.88, 0.60, 0.32, 0.12, 0.35, 0.62, 0.80, 0.92],
+    "역헤드앤숄더": [0.72, 0.42, 0.62, 0.15, 0.62, 0.45, 0.70, 0.92],
+}
+
+
+def interpolate_pattern(points: list[float], length: int) -> np.ndarray:
+    """8개 제어점을 거래일 길이(length)에 맞춰 선형 보간합니다."""
+    x_old = np.linspace(0.0, 1.0, len(points))
+    x_new = np.linspace(0.0, 1.0, max(2, int(length)))
+    return np.interp(x_new, x_old, np.array(points, dtype=float))
+
+
+def pearson_similarity(a: np.ndarray, b: np.ndarray) -> float:
+    """두 시계열의 피어슨 상관계수를 0~100 유사도 점수로 환산합니다."""
+    if len(a) != len(b) or len(a) < 2:
+        return 0.0
+    da = a - np.mean(a)
+    db = b - np.mean(b)
+    denom = float(np.linalg.norm(da) * np.linalg.norm(db))
+    if denom < 1e-12:
+        return 0.0
+    corr = float(np.dot(da, db) / denom)
+    return float(np.clip(((corr + 1.0) / 2.0) * 100.0, 0.0, 100.0))
+
+
+def cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
+    """두 거래대금 벡터의 코사인 유사도를 0~100 점수로 환산합니다."""
+    if len(a) != len(b) or len(a) == 0:
+        return 0.0
+    denom = float(np.linalg.norm(a) * np.linalg.norm(b))
+    if denom < 1e-12:
+        return 0.0
+    sim = float(np.dot(a, b) / denom)
+    return float(np.clip(sim * 100.0, 0.0, 100.0))
+
+
+def build_shape_match_chart(
+    df: pd.DataFrame,
+    start_idx: int,
+    period: int,
+    drawn_norm: np.ndarray,
+    title: str,
+    future_days: int = 0,
+) -> go.Figure:
+    """차트모양 검색기 매칭 종목의 실제 주가, 그린 패턴 점선, 이후 수익 궤적을 그립니다."""
+    end_idx = min(len(df), start_idx + period + future_days)
+    seg = df.iloc[start_idx:end_idx]
+    closes = seg["Close"].values.astype(float)
+    x_dates = [d.strftime("%y.%m.%d") for d in seg.index]
+
+    match_closes = closes[:period]
+    c_min, c_max = float(match_closes.min()), float(match_closes.max())
+    pattern_scaled = c_min + drawn_norm[: len(match_closes)] * max(1.0, c_max - c_min)
+
+    fig = go.Figure()
+    fig.add_trace(
+        go.Scatter(
+            x=x_dates[: len(match_closes)],
+            y=pattern_scaled,
+            name="그린 패턴",
+            line=dict(color="#94a3b8", width=1.5, dash="dot"),
+            showlegend=False,
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=x_dates[: len(match_closes)],
+            y=match_closes,
+            name="매칭 구간",
+            line=dict(color="#d97706", width=2.2),
+            showlegend=False,
+        )
+    )
+
+    if future_days > 0 and len(closes) > period:
+        fut_x = x_dates[period - 1 :]
+        fut_y = closes[period - 1 :]
+        fut_col = "#e11d48" if fut_y[-1] >= fut_y[0] else "#2563eb"
+        fig.add_trace(
+            go.Scatter(
+                x=fut_x,
+                y=fut_y,
+                name="이후 흐름",
+                line=dict(color=fut_col, width=2.2),
+                showlegend=False,
+            )
+        )
+        fig.add_vline(x=x_dates[period - 1], line_dash="dash", line_color="#64748b", line_width=1)
+
+    tick_step = max(1, len(x_dates) // 4)
+    fig.update_layout(
+        title=dict(text=title, font=dict(size=12, color="#191f28")),
+        height=230,
+        margin=dict(l=8, r=8, t=30, b=20),
+        plot_bgcolor="#f8fafc",
+        paper_bgcolor="#ffffff",
+        xaxis=dict(type="category", tickvals=x_dates[::tick_step], showgrid=False),
+        yaxis=dict(showgrid=True, gridcolor="#e5e8eb"),
+    )
+    return fig
 
 
 # -----------------------------------------------------------------------------
