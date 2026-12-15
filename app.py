@@ -1745,6 +1745,25 @@ if st.session_state["view"] == "시장 상황":
         st.markdown(f'<div class="market-card">{render_index_block("코스피", kospi_df, intraday_data.get("KOSPI"), "kp")}</div>', unsafe_allow_html=True)
     with c2:
         st.markdown(f'<div class="market-card">{render_index_block("코스닥", kosdaq_df, intraday_data.get("KOSDAQ"), "kq")}</div>', unsafe_allow_html=True)
+
+    st.markdown("#### 선물 현황 <span style='font-size:0.9rem; color:#6b7280; font-weight:500;'>코스피200 · 코스닥150</span>", unsafe_allow_html=True)
+
+    def render_futures_block(item: dict | None, fallback_label: str) -> str:
+        """코스피200·코스닥150 선물 현황 카드 HTML을 생성합니다."""
+        if not item or item.get("df") is None or item["df"].empty:
+            return f"<div><b>{fallback_label}</b> 데이터를 불러오지 못했습니다.</div>"
+        df = item["df"]
+        last = df.iloc[-1]
+        price = float(item["price"])
+        diff = float(item["diff"])
+        pct = float(item["pct"])
+        basis = float(item["basis"])
+        regime = str(last["Regime"])
+        badge_col = REGIME_COLORS.get(regime, "#64748b")
+        pct_cls = "idx-up" if pct >= 0 else "idx-down"
+        sign = "+" if pct >= 0 else ""
+        arrow = "▲" if diff >= 0 else "▼"
+        basis_sign = "+" if basis >= 0 else ""
         basis_state = "콘탱고" if basis >= 0 else "백워데이션"
         pos20 = "위" if float(last["Close"]) >= float(last["EMA20"]) else "아래"
         pos50 = "위" if float(last["Close"]) >= float(last["SMA50"]) else "아래"
