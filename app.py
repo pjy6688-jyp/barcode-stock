@@ -1027,6 +1027,103 @@ def load_index_data(refresh_slot: str = "") -> dict:
     return out
 
 
+def _fetch_intraday_kr_index(key: str) -> dict | None:
+    """코스피/코스닥 오늘(또는 최근 거래일) 장중 분봉 흐름을 Yahoo Finance / 네이버 API에서 수집합니다."""
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Referer": "https://m.stock.naver.com/",
+    }
+
+    # 1순위: Yahoo Finance 5분봉 (해외 서버에서도 안정적이며 장 마감 후에도 최근 거래일 분봉 유지)
+    try:
+        ysym = "%5EKS11" if key == "KOSPI" else "%5EKQ11"
+        yurl = f"https://query1.finance.yahoo.com/v8/finance/chart/{ysym}?range=1d&interval=5m"
+        req = urllib.request.Request(yurl, headers={"User-Agent": headers["User-Agent"]})
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            ydata = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        res0 = ydata.get("chart", {}).get("result", [{}])[0]
+        meta = res0.get("meta", {})
+        closes_raw = res0.get("indicators", {}).get("quote", [{}])[0].get("close", [])
+        prices = [float(v) for v in closes_raw if v is not None and float(v) > 0]
+        if len(prices) >= 2:
+            prev_close = float(meta.get("chartPreviousClose") or meta.get("previousClose") or prices[0])
+            ts_list = res0.get("timestamp") or []
+            trade_date = (
+                datetime.fromtimestamp(ts_list[-1], tz=KST).strftime("%Y-%m-%d")
+                if ts_list
+                else datetime.now(KST).strftime("%Y-%m-%d")
+            )
+            return {"prices": prices, "prev_close": prev_close, "trade_date": trade_date}
+    except Exception:
+        pass
+
+    # 2순위: 네이버 모바일 분봉 차트 API
+    try:
+        nurl = f"https://m.stock.naver.com/api/chart/domestic/index/{key}/day"
+        req = urllib.request.Request(nurl, headers=headers)
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            ndata = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        infos = ndata.get("priceInfos") or (ndata if isinstance(ndata, list) else [])
+        prices = []
+        for item in infos:
+            p = _parse_num(item.get("currentPrice") or item.get("closePrice") or item.get("price"), 0.0)
+            if p > 0:
+                prices.append(p)
+        if len(prices) >= 2:
+            prev_close = _parse_num(ndata.get("previousClosePrice") if isinstance(ndata, dict) else 0.0, prices[0])
+            return {"prices": prices, "prev_close": prev_close, "trade_date": datetime.now(KST).strftime("%Y-%m-%d")}
+    except Exception:
+        pass
+
+    return None
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def load_intraday_index_data(refresh_slot: str = "") -> dict:
+    """코스피·코스닥 오늘의 분봉 차트 데이터를 지정 갱신 시각 기준으로 불러옵니다."""
+    return {
+        "KOSPI": _fetch_intraday_kr_index("KOSPI"),
+        "KOSDAQ": _fetch_intraday_kr_index("KOSDAQ"),
+    }
+
+
+def build_intraday_sparkline_svg(prices: list[float], prev_close: float, uid: str) -> str:
+    """전일 종가 기준선 위는 빨강(상승), 아래는 파랑(하락)으로 채워진 오늘의 분봉 미니 SVG 차트를 생성합니다."""
+    if not prices or len(prices) < 2:
+        return ""
+    w, h = 152, 46
+    pad_x, pad_y = 3.0, 4.0
+    mn = min(min(prices), prev_close)
+    mx = max(max(prices), prev_close)
+    span = max(1e-6, mx - mn)
+
+    def to_x(i: int) -> float:
+        return pad_x + (i / (len(prices) - 1)) * (w - pad_x * 2)
+
+    def to_y(val: float) -> float:
+        return pad_y + (1.0 - (val - mn) / span) * (h - pad_y * 2)
+
+    base_y = to_y(prev_close)
+    pts = [f"{to_x(i):.1f},{to_y(p):.1f}" for i, p in enumerate(prices)]
+    line_d = "M " + " L ".join(pts)
+    area_d = f"{line_d} L {to_x(len(prices) - 1):.1f},{base_y:.1f} L {to_x(0):.1f},{base_y:.1f} Z"
+
+    return (
+        f'<svg viewBox="0 0 {w} {h}" width="{w}" height="{h}" style="display:block; overflow:visible;">'
+        f"<defs>"
+        f'<clipPath id="clip-up-{uid}"><rect x="0" y="0" width="{w}" height="{base_y:.1f}" /></clipPath>'
+        f'<clipPath id="clip-dn-{uid}"><rect x="0" y="{base_y:.1f}" width="{w}" height="{max(0.0, h - base_y):.1f}" /></clipPath>'
+        f"</defs>"
+        f'<line x1="{pad_x}" y1="{base_y:.1f}" x2="{w - pad_x}" y2="{base_y:.1f}" '
+        f'stroke="#cbd5e1" stroke-width="1" stroke-dasharray="2,2" />'
+        f'<path d="{area_d}" fill="rgba(225,29,72,0.14)" clip-path="url(#clip-up-{uid})" />'
+        f'<path d="{area_d}" fill="rgba(37,99,235,0.14)" clip-path="url(#clip-dn-{uid})" />'
+        f'<path d="{line_d}" fill="none" stroke="#e11d48" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" clip-path="url(#clip-up-{uid})" />'
+        f'<path d="{line_d}" fill="none" stroke="#2563eb" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" clip-path="url(#clip-dn-{uid})" />'
+        f"</svg>"
+    )
+
+
 @st.cache_data(ttl=86400, show_spinner=False)
 def load_futures_data(refresh_slot: str = "") -> dict:
     """코스피200 선물 및 코스닥150 선물 현황(실시간/일봉 및 베이시스)을 불러옵니다."""
@@ -1494,6 +1591,10 @@ if "research_memo" not in st.session_state:
     st.session_state["research_memo"] = "오늘 시장 주도주 및 매매 복기 메모를 자유롭게 기록하세요."
 if "chart_zoom_lock" not in st.session_state:
     st.session_state["chart_zoom_lock"] = True
+if "scr_slider_lock" not in st.session_state:
+    st.session_state["scr_slider_lock"] = True
+if "shape_slider_lock" not in st.session_state:
+    st.session_state["shape_slider_lock"] = True
 if "kw_use_api" not in st.session_state:
     app_k, sec_k, _ = get_kiwoom_config()
     st.session_state["kw_use_api"] = bool(app_k and sec_k)
@@ -1508,6 +1609,7 @@ idx_refresh_slot, univ_refresh_slot = get_refresh_slots()
 
 with st.spinner("KRX 실제 지수·선물 및 코스피 200 + 코스닥 200(총 400종목) 데이터를 불러오는 중입니다... (최초 1회 약 25~40초 소요)"):
     idx_data = load_index_data(idx_refresh_slot)
+    intraday_data = load_intraday_index_data(idx_refresh_slot)
     fut_data = load_futures_data(idx_refresh_slot)
     hist_map, universe_df, breadth_pct, universe_source = load_krx_universe_data(
         univ_refresh_slot,
@@ -1582,18 +1684,21 @@ st.markdown("<hr style='margin: 10px 0 20px 0; border-color: #eceff3;'/>", unsaf
 if st.session_state["view"] == "시장 상황":
     st.markdown(f"#### 지금 시장 <span style='font-size:0.9rem; color:#6b7280; font-weight:500;'>{latest_date} 기준</span>", unsafe_allow_html=True)
 
-    def render_index_block(name: str, df: pd.DataFrame) -> str:
+    def render_index_block(name: str, df: pd.DataFrame, intraday: dict | None, uid: str) -> str:
         if df.empty or len(df) < 2:
             return f"<div><b>{name}</b> 데이터를 불러오지 못했습니다.</div>"
         last = df.iloc[-1]
         prev = df.iloc[-2]
         price = float(last["Close"])
-        pct = ((price - float(prev["Close"])) / max(1.0, float(prev["Close"]))) * 100
+        prev_c = float(prev["Close"])
+        diff = price - prev_c
+        pct = (diff / max(1.0, prev_c)) * 100
         regime = last["Regime"]
         streak = count_consecutive_regime(df["Regime"])
         badge_col = REGIME_COLORS.get(regime, "#64748b")
         pct_cls = "idx-up" if pct >= 0 else "idx-down"
         sign = "+" if pct >= 0 else ""
+        arrow = "▲" if diff >= 0 else "▼"
 
         pos20 = "위" if price >= last["EMA20"] else "아래"
         pos50 = "위" if price >= last["SMA50"] else "아래"
@@ -1602,18 +1707,33 @@ if st.session_state["view"] == "시장 상황":
         high_1y = float(df["High"].tail(250).max())
         dd_1y = ((price - high_1y) / max(1.0, high_1y)) * 100
 
+        # 오늘의 장중 분봉 차트 SVG 생성 (분봉 미수신 시 최근 15거래일 흐름으로 자동 대체)
+        if intraday and len(intraday.get("prices", [])) >= 2:
+            spark_svg = build_intraday_sparkline_svg(intraday["prices"], float(intraday.get("prev_close", prev_c)), uid)
+            spark_cap = "오늘 장중 흐름"
+        else:
+            fallback_p = df["Close"].tail(15).astype(float).tolist()
+            spark_svg = build_intraday_sparkline_svg(fallback_p, prev_c, uid)
+            spark_cap = "최근 흐름"
+
         return f"""
         <div>
-          <div style="display:flex; align-items:center; justify-content:space-between;">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
             <span class="idx-label">{name}</span>
             <div>
               <span class="regime-badge" style="background:{badge_col};">{regime}</span>
               <span style="font-size:0.82rem; color:#6b7280; margin-left:4px;">{streak}거래일째</span>
             </div>
           </div>
-          <div style="margin-top:6px;">
-            <span class="idx-price">{price:,.2f}</span>
-            <span class="{pct_cls}">{sign}{pct:.2f}%</span>
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-top:8px;">
+            <div>
+              <span class="idx-price">{price:,.2f}</span>
+              <div class="{pct_cls}" style="margin-top:2px;">{sign}{pct:.2f}% {arrow} {abs(diff):,.2f}</div>
+            </div>
+            <div style="display:flex; flex-direction:column; align-items:flex-end; flex-shrink:0;">
+              {spark_svg}
+              <span style="font-size:0.7rem; color:#94a3b8; margin-top:2px;">{spark_cap}</span>
+            </div>
           </div>
           <div class="ma-desc">종가가 20EMA {pos20} · 50SMA {pos50} · 150SMA {pos150}</div>
           <div class="dist-pill">분산일 {dist_cnt}번 (최근 15거래일) · 1년 고점 {dd_1y:.1f}%</div>
@@ -1622,27 +1742,9 @@ if st.session_state["view"] == "시장 상황":
 
     c1, c2 = st.columns(2)
     with c1:
-        st.markdown(f'<div class="market-card">{render_index_block("코스피", kospi_df)}</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="market-card">{render_index_block("코스피", kospi_df, intraday_data.get("KOSPI"), "kp")}</div>', unsafe_allow_html=True)
     with c2:
-        st.markdown(f'<div class="market-card">{render_index_block("코스닥", kosdaq_df)}</div>', unsafe_allow_html=True)
-
-    st.markdown("#### 선물 현황 <span style='font-size:0.88rem; color:#6b7280; font-weight:500;'>코스피200 · 코스닥150</span>", unsafe_allow_html=True)
-
-    def render_futures_block(item: dict | None, fallback_title: str) -> str:
-        if not item or item.get("df") is None or item["df"].empty:
-            return f"<div><b>{fallback_title}</b> 데이터를 불러오지 못했습니다.</div>"
-        df = item["df"]
-        last = df.iloc[-1]
-        price = item["price"]
-        diff = item["diff"]
-        pct = item["pct"]
-        basis = item["basis"]
-        regime = last["Regime"]
-        badge_col = REGIME_COLORS.get(regime, "#64748b")
-        pct_cls = "idx-up" if pct >= 0 else "idx-down"
-        sign = "+" if pct >= 0 else ""
-        arrow = "▲" if diff >= 0 else "▼"
-        basis_sign = "+" if basis >= 0 else ""
+        st.markdown(f'<div class="market-card">{render_index_block("코스닥", kosdaq_df, intraday_data.get("KOSDAQ"), "kq")}</div>', unsafe_allow_html=True)
         basis_state = "콘탱고" if basis >= 0 else "백워데이션"
         pos20 = "위" if float(last["Close"]) >= float(last["EMA20"]) else "아래"
         pos50 = "위" if float(last["Close"]) >= float(last["SMA50"]) else "아래"
@@ -1708,7 +1810,21 @@ if st.session_state["view"] == "시장 상황":
 # VIEW 2: 스크리너
 # -----------------------------------------------------------------------------
 elif st.session_state["view"] == "스크리너":
-    st.markdown("#### 🔍 3대 전설적 트레이더 KRX 실시간 스크리너")
+    scr_h1, scr_h2 = st.columns([3.2, 1.5])
+    with scr_h1:
+        st.markdown("#### 🔍 3대 전설적 트레이더 KRX 실시간 스크리너")
+    with scr_h2:
+        scr_lock_lbl = "🔒 조건 슬라이더 잠금중" if st.session_state["scr_slider_lock"] else "🔓 조건 슬라이더 조절가능"
+        if st.button(
+            scr_lock_lbl,
+            key="btn_scr_slider_lock",
+            type="secondary" if st.session_state["scr_slider_lock"] else "primary",
+            use_container_width=True,
+            help="모바일 스크롤 중 RS 강도·괴리/수축 슬라이더가 실수로 움직이지 않도록 잠급니다.",
+        ):
+            st.session_state["scr_slider_lock"] = not st.session_state["scr_slider_lock"]
+            st.rerun()
+
     f1, f2, f3, f4 = st.columns([2.2, 1.2, 1.2, 1.4])
     with f1:
         strategy = st.selectbox(
@@ -1716,9 +1832,9 @@ elif st.session_state["view"] == "스크리너":
             ["윌리엄 오닐 (컵 위드 핸들)", "마크 미너비니 (트렌드 & VCP)", "크리스티안 쿨라메기 (브레이크아웃)"],
         )
     with f2:
-        min_rs = st.slider("최소 RS 강도", 30, 95, 70)
+        min_rs = st.slider("최소 RS 강도", 30, 95, 70, disabled=st.session_state["scr_slider_lock"])
     with f3:
-        max_pullback = st.slider("최대 고점 괴리/수축 (%)", 5, 50, 20)
+        max_pullback = st.slider("최대 고점 괴리/수축 (%)", 5, 50, 20, disabled=st.session_state["scr_slider_lock"])
     with f4:
         search_q = st.text_input("종목명 / 섹터 검색", placeholder="예: 삼성전자, 방산")
 
@@ -1826,9 +1942,45 @@ elif st.session_state["view"] == "차트모양 검색기":
     left_sh, right_sh = st.columns([1.25, 1.0])
     with right_sh:
         preset_name = st.selectbox("시작 모양 (예시 패턴 선택)", list(SHAPE_PRESETS.keys()), index=0)
-        period = st.slider("기간 (거래일) — 선택한 모양이 며칠짜리인지", 20, 180, 60, step=5)
-        vol_weight = st.slider("거래대금 무게 (0이면 가격 모양만 비교)", 0.0, 1.0, 0.35, step=0.05)
-        min_volat = st.slider("기간 안 최소 변동폭 (%)", 0, 60, 10, step=5)
+        sh_lock_lbl = (
+            "🔒 기간·거래대금·변동폭 잠금중"
+            if st.session_state["shape_slider_lock"]
+            else "🔓 기간·거래대금·변동폭 조절가능"
+        )
+        if st.button(
+            sh_lock_lbl,
+            key="btn_shape_slider_lock",
+            type="secondary" if st.session_state["shape_slider_lock"] else "primary",
+            use_container_width=True,
+            help="모바일 스크롤 중 기간·거래대금 무게·최소 변동폭 슬라이더가 실수로 움직이지 않도록 잠급니다.",
+        ):
+            st.session_state["shape_slider_lock"] = not st.session_state["shape_slider_lock"]
+            st.rerun()
+
+        period = st.slider(
+            "기간 (거래일) — 선택한 모양이 며칠짜리인지",
+            20,
+            180,
+            60,
+            step=5,
+            disabled=st.session_state["shape_slider_lock"],
+        )
+        vol_weight = st.slider(
+            "거래대금 무게 (0이면 가격 모양만 비교)",
+            0.0,
+            1.0,
+            0.35,
+            step=0.05,
+            disabled=st.session_state["shape_slider_lock"],
+        )
+        min_volat = st.slider(
+            "기간 안 최소 변동폭 (%)",
+            0,
+            60,
+            10,
+            step=5,
+            disabled=st.session_state["shape_slider_lock"],
+        )
         mkt_opt = st.selectbox("시장 필터", ["전체", "KOSPI", "KOSDAQ"], index=0)
         do_hist = st.checkbox("과거 전체도 검색 (이후 +20/+60거래일 수익률 분석)", value=True)
 
