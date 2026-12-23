@@ -1983,7 +1983,7 @@ if st.session_state["view"] == "시장 상황":
 elif st.session_state["view"] == "스크리너":
     scr_h1, scr_h2 = st.columns([3.2, 1.5])
     with scr_h1:
-        st.markdown("#### 🔍 KRX 실시간 스크리너 (매수2국면 · 3대 트레이더)")
+        st.markdown("#### 🔍 KRX 실시간 스크리너 (3대 트레이더 · 매수2국면)")
     with scr_h2:
         scr_lock_lbl = "🔒 조건 슬라이더 잠금중" if st.session_state["scr_slider_lock"] else "🔓 조건 슬라이더 조절가능"
         if st.button(
@@ -2001,10 +2001,10 @@ elif st.session_state["view"] == "스크리너":
         strategy = st.selectbox(
             "전략 선택",
             [
-                "매수2국면",
                 "윌리엄 오닐 (컵 위드 핸들)",
                 "마크 미너비니 (트렌드 & VCP)",
                 "크리스티안 쿨라메기 (브레이크아웃)",
+                "매수2국면",
             ],
         )
     is_buy2 = strategy == "매수2국면"
