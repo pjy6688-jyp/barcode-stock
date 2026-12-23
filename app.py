@@ -1884,7 +1884,7 @@ elif st.session_state["view"] == "스크리너":
 
         chart_view_mode = st.radio(
             "차트 보기 방식",
-            ["1개 상세 보기", "상위 6개 모아보기", "상위 12개 모아보기"],
+            ["1개 상세 보기", "상위 6개 모아보기", "상위 12개 모아보기", "상위 30개 모아보기"],
             horizontal=True,
             key="scr_chart_view_mode",
         )
@@ -1897,7 +1897,12 @@ elif st.session_state["view"] == "스크리너":
                     build_stock_candle_chart(hist_map[pick_code], f"{pick_name} ({pick_code}) 일봉 & 이동평균선", 120)
                 )
         else:
-            multi_n = 6 if chart_view_mode == "상위 6개 모아보기" else 12
+            multi_n_map = {
+                "상위 6개 모아보기": 6,
+                "상위 12개 모아보기": 12,
+                "상위 30개 모아보기": 30,
+            }
+            multi_n = multi_n_map.get(chart_view_mode, 12)
             top_scored = scored.head(multi_n)
             st.caption(f"조건 충족 상위 **{len(top_scored)}종목** 일봉 차트 (매칭률 · RS 순)")
             m_cols = st.columns(2)
