@@ -173,6 +173,7 @@ SCHEDULED_UPDATE_TIMES = [
     (18, 0),
     (20, 5),
 ]
+CACHE_SCHEMA_VER = "v3_buy2_signal"
 
 
 def get_refresh_slots() -> tuple[str, str]:
@@ -1044,6 +1045,7 @@ def _load_top400_universe_data_cached(
     use_kiwoom: bool = False,
     kw_token: str = "",
     kw_env: str = "mock",
+    schema_ver: str = CACHE_SCHEMA_VER,
 ) -> tuple[dict, pd.DataFrame, pd.Series, str]:
     """400종목 수집에 성공한 경우에만 지정 시각(refresh_slot) 기준으로 캐시합니다."""
     universe_items, source_label = _fetch_top400_krx_universe_cached(refresh_slot)
@@ -1059,6 +1061,7 @@ def _load_fallback40_data_cached(
     use_kiwoom: bool = False,
     kw_token: str = "",
     kw_env: str = "mock",
+    schema_ver: str = CACHE_SCHEMA_VER,
 ) -> tuple[dict, pd.DataFrame, pd.Series, str]:
     """일시적 네트워크 장애 시 2분간만 임시 40종목을 표시한 뒤 자동으로 400종목을 재시도합니다."""
     return _build_universe_dataset(FALLBACK_UNIVERSE, "임시 40종목 (자동 복구 대기)", use_kiwoom, kw_token, kw_env)
@@ -1072,9 +1075,9 @@ def load_krx_universe_data(
 ) -> tuple[dict, pd.DataFrame, pd.Series, str]:
     """코스피 200 + 코스닥 200(총 400종목) 데이터를 불러오며, 일시 실패 시 40종목이 24시간 캐시에 고정되지 않도록 보호합니다."""
     try:
-        return _load_top400_universe_data_cached(refresh_slot, use_kiwoom, kw_token, kw_env)
+        return _load_top400_universe_data_cached(refresh_slot, use_kiwoom, kw_token, kw_env, CACHE_SCHEMA_VER)
     except Exception:
-        return _load_fallback40_data_cached(refresh_slot, use_kiwoom, kw_token, kw_env)
+        return _load_fallback40_data_cached(refresh_slot, use_kiwoom, kw_token, kw_env, CACHE_SCHEMA_VER)
 
 
 
@@ -2156,8 +2159,9 @@ elif st.session_state["view"] == "스크리너":
                     "코드", "종목명", "시장", "섹터", "시총(조)", "현재가", "등락률(%)",
                     "매칭률(%)", "RS", "52주고점괴리(%)", "최근수축폭(%)", "ADR(%)", "20일거래대금(억)",
                 ]
+            valid_disp_cols = [c for c in disp_cols if c in scored.columns]
             st.dataframe(
-                scored[disp_cols],
+                scored[valid_disp_cols],
                 use_container_width=True,
                 hide_index=True,
             )
@@ -2205,7 +2209,7 @@ elif st.session_state["view"] == "스크리너":
                     b_price = float(r.get("매수가격", 0)) if is_buy2 else None
                     extra_tag = ""
                     if is_buy2:
-                        extra_tag = f" · {r['매수2국면유형']}"
+                        extra_tag = f" · {r.get('매수2국면유형', '-')}"
                         if b_date and b_date != "-" and b_price:
                             extra_tag += f" · 매수 {b_date[2:]}({int(b_price):,}원)"
                     m_title = (
