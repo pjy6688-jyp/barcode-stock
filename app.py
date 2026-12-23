@@ -785,6 +785,11 @@ def _build_universe_dataset(
         if df is None or len(df) < 60:
             return None
 
+        df["SMA5"] = df["Close"].rolling(5).mean()
+        df["SMA14"] = df["Close"].rolling(14).mean()
+        df["SMA20"] = df["Close"].rolling(20).mean()
+        df["SMA60"] = df["Close"].rolling(60).mean()
+        df["SMA240"] = df["Close"].rolling(240).mean()
         df["EMA10"] = df["Close"].ewm(span=10, adjust=False).mean()
         df["EMA20"] = df["Close"].ewm(span=20, adjust=False).mean()
         df["SMA50"] = df["Close"].rolling(50).mean()
@@ -839,6 +844,97 @@ def _build_universe_dataset(
         avg_val_eok = float((df["Close"] * df["Volume"]).tail(20).mean() / 1e8)
         vol_dry = float(df["Volume"].tail(5).mean()) < float(df["Volume"].tail(30).mean())
 
+        # --- PDF 『시장이 알려주는 돈의 흐름에 올라타라』 매수2국면 핵심 지표 ---
+        sma5 = float(last["SMA5"]) if pd.notna(last["SMA5"]) else close
+        sma14 = float(last["SMA14"]) if pd.notna(last["SMA14"]) else close
+        sma20 = float(last["SMA20"]) if pd.notna(last["SMA20"]) else close
+        sma60 = float(last["SMA60"]) if pd.notna(last["SMA60"]) else sma20
+        sma240 = float(last["SMA240"]) if pd.notna(last["SMA240"]) else sma60
+
+        sma5_prev = float(df["SMA5"].iloc[-2]) if len(df) >= 6 and pd.notna(df["SMA5"].iloc[-2]) else sma5
+        sma20_5d = float(df["SMA20"].iloc[-6]) if len(df) >= 26 and pd.notna(df["SMA20"].iloc[-6]) else sma20
+        sma20_10d = float(df["SMA20"].iloc[-11]) if len(df) >= 31 and pd.notna(df["SMA20"].iloc[-11]) else sma20_5d
+        sma60_10d = float(df["SMA60"].iloc[-11]) if len(df) >= 71 and pd.notna(df["SMA60"].iloc[-11]) else sma60
+
+        # 1) 세력선(20일선) 상승각 유지
+        buy2_ma20_up = (sma20 > sma20_5d) and (sma20 >= sma20_10d)
+
+        # 2) 최근 10거래일 내 데드크로스 미발생(5일선 >= 20일선 유지) & 최근 7거래일 5-20 이격 근접(눌림)
+        tail10_b2 = df.tail(10)
+        tail7_b2 = df.tail(7)
+        valid_b2 = tail10_b2.dropna(subset=["SMA5", "SMA20"])
+        if not valid_b2.empty:
+            no_dead_cross = bool((valid_b2["SMA5"] >= valid_b2["SMA20"] * 0.993).all())
+        else:
+            no_dead_cross = False
+
+        valid7_b2 = tail7_b2.dropna(subset=["SMA5", "SMA20"])
+        if not valid7_b2.empty:
+            gap5_20_series = ((valid7_b2["SMA5"] - valid7_b2["SMA20"]) / valid7_b2["SMA20"].replace(0, np.nan)) * 100.0
+            min_gap5_20 = float(gap5_20_series.min())
+            cur_gap5_20 = float(gap5_20_series.iloc[-1])
+        else:
+            min_gap5_20 = 99.0
+            cur_gap5_20 = 99.0
+
+        # 3) 숨겨진 세력선 힛트선(14일선) 지지 여부 (최상위 매수2국면: 20일선 전 14일선에서 선제 지지)
+        low_recent5 = float(df["Low"].tail(5).min())
+        hit14_support = (
+            buy2_ma20_up
+            and no_dead_cross
+            and (sma14 > sma20)
+            and (close >= sma14 * 0.995)
+            and (low_recent5 <= sma14 * 1.035)
+            and (low_recent5 >= sma20 * 0.99)
+        )
+
+        # 4) 생명선(5일선) 돌파·안착 & 상승각 전환 / 아래꼬리 지지 양봉
+        is_bull_candle = float(last["Close"]) >= float(last["Open"])
+        lower_wick = min(float(last["Open"]), float(last["Close"])) - float(last["Low"])
+        candle_body = max(1.0, abs(float(last["Close"]) - float(last["Open"])))
+        has_lower_wick_support = (lower_wick >= candle_body * 0.6) and (float(last["Low"]) <= sma14 * 1.02)
+        life5_turn_up = (close >= sma5 * 0.995) and ((sma5 >= sma5_prev) or is_bull_candle or has_lower_wick_support)
+
+        # 5) 거래량 패턴: 조정 중 감소 후 반등일 거래량 증가(또는 5일 평균 대비 증가)
+        vol_today = float(last["Volume"])
+        vol_prev = float(prev["Volume"])
+        vol_ma5 = float(df["Volume"].tail(5).mean())
+        vol_ma20 = float(df["Volume"].tail(20).mean())
+        buy2_vol_signal = (vol_dry and vol_today >= vol_prev * 1.15) or (vol_today >= vol_ma5 * 1.25) or (vol_ma5 < vol_ma20 and is_bull_candle)
+
+        # 6) 수급선(60일선) 2060 정배열 & 기준선(240일선) 상회
+        ma2060_aligned = (sma20 > sma60) and (sma60 >= sma60_10d)
+        above_base240 = close >= sma240
+
+        # 7) 주봉 매수2국면 동반 여부 (5주선 > 20주선 & 20주선 상승각)
+        weekly_buy2 = False
+        try:
+            w_close = df["Close"].resample("W").last().dropna()
+            if len(w_close) >= 23:
+                w_ma5 = w_close.rolling(5).mean()
+                w_ma20 = w_close.rolling(20).mean()
+                weekly_buy2 = bool(
+                    pd.notna(w_ma5.iloc[-1])
+                    and pd.notna(w_ma20.iloc[-1])
+                    and (w_ma5.iloc[-1] >= w_ma20.iloc[-1])
+                    and (w_ma20.iloc[-1] > w_ma20.iloc[-3])
+                )
+        except Exception:
+            weekly_buy2 = False
+
+        # 매수2국면 세부 유형 분류
+        if buy2_ma20_up and no_dead_cross:
+            if hit14_support and life5_turn_up:
+                buy2_type = "최상위(14일 힛트선)"
+            elif min_gap5_20 <= 3.5 and life5_turn_up:
+                buy2_type = "정석(20일 세력선)"
+            elif cur_gap5_20 <= 6.0 and life5_turn_up:
+                buy2_type = "생명선 강세조정"
+            else:
+                buy2_type = "상승 진행형"
+        else:
+            buy2_type = "해당없음"
+
         rows.append({
             "코드": code,
             "종목명": name,
@@ -858,6 +954,17 @@ def _build_universe_dataset(
             "200일상승": ma200_up,
             "EMA지지": ema_support,
             "거래량감소": vol_dry,
+            "세력선상승": buy2_ma20_up,
+            "데드미발생": no_dead_cross,
+            "5-20이격(%)": round(cur_gap5_20, 2),
+            "최근최소이격(%)": round(min_gap5_20, 2),
+            "힛트선지지": hit14_support,
+            "생명선반등": life5_turn_up,
+            "매수2거래량": buy2_vol_signal,
+            "2060정배열": ma2060_aligned,
+            "기준선상회": above_base240,
+            "주봉2국면": weekly_buy2,
+            "매수2국면유형": buy2_type,
             "RS점수원본": ret3m * 0.6 + ret6m * 0.4,
         })
 
@@ -1353,20 +1460,8 @@ def build_breadth_chart(breadth_pct: pd.Series, days: int) -> go.Figure:
     )
     fig.add_hline(y=80, line_dash="dash", line_color="#e11d48", annotation_text="과열 (80%)")
     fig.add_hline(y=20, line_dash="dash", line_color="#2563eb", annotation_text="과매도 (20%)")
-    fig.update_layout(
-        title=dict(text="시장 폭 (50SMA 상회 종목 비율 %)", font=dict(size=14, color="#191f28")),
-        height=310,
-        margin=dict(l=10, r=10, t=36, b=20),
-        plot_bgcolor="#ffffff",
-        paper_bgcolor="#ffffff",
-        yaxis=dict(range=[0, 100], showgrid=True, gridcolor="#f1f5f9"),
-        xaxis=dict(showgrid=False),
-    )
-    return fig
-
-
-def build_stock_candle_chart(df: pd.DataFrame, title: str, days: int = 120) -> go.Figure:
-    """개별 종목 일봉 캔들차트(20EMA/50SMA/150SMA)와 거래량 막대 서브플롯을 생성합니다."""
+def build_stock_candle_chart(df: pd.DataFrame, title: str, days: int = 120, buy2_mode: bool = False) -> go.Figure:
+    """개별 종목 일봉 캔들차트(일반: 20EMA/50/150SMA, 매수2국면: 5생명/14힛트/20세력/60수급/240기준선)와 거래량을 생성합니다."""
     sub = df.tail(days).copy()
     x_labels = [d.strftime("%y-%m-%d") for d in sub.index]
     vol_colors = ["#e11d48" if c >= o else "#2563eb" for o, c in zip(sub["Open"], sub["Close"])]
@@ -1389,12 +1484,24 @@ def build_stock_candle_chart(df: pd.DataFrame, title: str, days: int = 120) -> g
         row=1,
         col=1,
     )
-    if "EMA20" in sub.columns:
-        fig.add_trace(go.Scatter(x=x_labels, y=sub["EMA20"], name="20EMA", line=dict(color="#10b981", width=1.2)), row=1, col=1)
-    if "SMA50" in sub.columns:
-        fig.add_trace(go.Scatter(x=x_labels, y=sub["SMA50"], name="50SMA", line=dict(color="#3b82f6", width=1.2)), row=1, col=1)
-    if "SMA150" in sub.columns:
-        fig.add_trace(go.Scatter(x=x_labels, y=sub["SMA150"], name="150SMA", line=dict(color="#f59e0b", width=1.2)), row=1, col=1)
+    if buy2_mode:
+        if "SMA5" in sub.columns:
+            fig.add_trace(go.Scatter(x=x_labels, y=sub["SMA5"], name="5일(생명선)", line=dict(color="#ef4444", width=1.8)), row=1, col=1)
+        if "SMA14" in sub.columns:
+            fig.add_trace(go.Scatter(x=x_labels, y=sub["SMA14"], name="14일(힛트선)", line=dict(color="#10b981", width=1.3, dash="dot")), row=1, col=1)
+        if "SMA20" in sub.columns:
+            fig.add_trace(go.Scatter(x=x_labels, y=sub["SMA20"], name="20일(세력선)", line=dict(color="#111827", width=2.0)), row=1, col=1)
+        if "SMA60" in sub.columns:
+            fig.add_trace(go.Scatter(x=x_labels, y=sub["SMA60"], name="60일(수급선)", line=dict(color="#2563eb", width=1.5)), row=1, col=1)
+        if "SMA240" in sub.columns and sub["SMA240"].notna().any():
+            fig.add_trace(go.Scatter(x=x_labels, y=sub["SMA240"], name="240일(기준선)", line=dict(color="#7c2d12", width=1.4)), row=1, col=1)
+    else:
+        if "EMA20" in sub.columns:
+            fig.add_trace(go.Scatter(x=x_labels, y=sub["EMA20"], name="20EMA", line=dict(color="#10b981", width=1.2)), row=1, col=1)
+        if "SMA50" in sub.columns:
+            fig.add_trace(go.Scatter(x=x_labels, y=sub["SMA50"], name="50SMA", line=dict(color="#3b82f6", width=1.2)), row=1, col=1)
+        if "SMA150" in sub.columns:
+            fig.add_trace(go.Scatter(x=x_labels, y=sub["SMA150"], name="150SMA", line=dict(color="#f59e0b", width=1.2)), row=1, col=1)
 
     fig.add_trace(go.Bar(x=x_labels, y=sub["Volume"], marker_color=vol_colors, name="거래량", showlegend=False), row=2, col=1)
 
@@ -1420,7 +1527,7 @@ def score_strategies(
     max_pullback: float,
     strict_filter: bool = True,
 ) -> pd.DataFrame:
-    """3대 전설적 트레이더 전략별 매칭률(%)을 계산하고 필터링합니다."""
+    """매수2국면 및 3대 전설적 트레이더 전략별 매칭률(%)을 계산하고 필터링합니다."""
     if df.empty:
         return df.copy()
     out = df.copy()
@@ -1434,7 +1541,33 @@ def score_strategies(
         adr = float(r["ADR(%)"])
         ret3m = float(r["3개월수익(%)"])
 
-        if "오닐" in strategy:
+        if "매수2국면" in strategy:
+            min_gap = float(r.get("최근최소이격(%)", 99.0))
+            ma20_up = bool(r.get("세력선상승", False))
+            no_dead = bool(r.get("데드미발생", False))
+            hit14 = bool(r.get("힛트선지지", False))
+            life5_up = bool(r.get("생명선반등", False))
+            vol_sig = bool(r.get("매수2거래량", False))
+            ma2060 = bool(r.get("2060정배열", False))
+            base240 = bool(r.get("기준선상회", False))
+            wk_buy2 = bool(r.get("주봉2국면", False))
+
+            # PDF 매수2국면 6대 핵심 조건 채점
+            near_support_sc = (
+                1.0
+                if (hit14 or (-0.7 <= min_gap <= min(4.0, max_pullback)))
+                else (0.6 if (-0.7 <= min_gap <= max_pullback) else 0.0)
+            )
+            checks = [
+                1.0 if ma20_up else 0.0,                                      # 1) 세력선(20일선) 상승각 유지
+                1.0 if no_dead else 0.0,                                      # 2) 생명선(5일선)-세력선(20일선) 데드크로스 미발생
+                near_support_sc,                                              # 3) 14일 힛트선 / 20일 세력선 직전 지지·근접
+                1.0 if life5_up else 0.2,                                     # 4) 생명선(5일선) 돌파·안착 및 상승각 전환
+                1.0 if vol_sig else 0.3,                                      # 5) 조정 시 거래량 감소 -> 반등 거래량 전환
+                1.0 if (ma2060 and base240) else (0.5 if (ma2060 or base240) else 0.0),  # 6) 수급선(60)·기준선(240) 지지
+                1.0 if (wk_buy2 and rs >= min_rs) else (0.6 if (wk_buy2 or rs >= min_rs) else 0.0),  # 7) 주봉2국면 & 선도주 RS
+            ]
+        elif "오닐" in strategy:
             checks = [
                 1.0 if from_low >= 30 else (0.5 if from_low >= 20 else 0.0),
                 1.0 if from_high <= max_pullback else (0.4 if from_high <= max_pullback + 8 else 0.0),
@@ -1463,7 +1596,14 @@ def score_strategies(
 
     out["매칭률(%)"] = scores
     if strict_filter:
-        if "쿨라메기" in strategy:
+        if "매수2국면" in strategy:
+            out = out[
+                (out["세력선상승"] == True)
+                & (out["데드미발생"] == True)
+                & (out["최근최소이격(%)"] <= max_pullback)
+                & (out["RS"] >= min_rs)
+            ]
+        elif "쿨라메기" in strategy:
             out = out[(out["RS"] >= min_rs) & (out["최근수축폭(%)"] <= max_pullback)]
         else:
             out = out[(out["RS"] >= min_rs) & (out["52주고점괴리(%)"] <= max_pullback)]
@@ -1831,7 +1971,7 @@ if st.session_state["view"] == "시장 상황":
 elif st.session_state["view"] == "스크리너":
     scr_h1, scr_h2 = st.columns([3.2, 1.5])
     with scr_h1:
-        st.markdown("#### 🔍 3대 전설적 트레이더 KRX 실시간 스크리너")
+        st.markdown("#### 🔍 KRX 실시간 스크리너 (매수2국면 · 3대 트레이더)")
     with scr_h2:
         scr_lock_lbl = "🔒 조건 슬라이더 잠금중" if st.session_state["scr_slider_lock"] else "🔓 조건 슬라이더 조절가능"
         if st.button(
@@ -1848,14 +1988,35 @@ elif st.session_state["view"] == "스크리너":
     with f1:
         strategy = st.selectbox(
             "전략 선택",
-            ["윌리엄 오닐 (컵 위드 핸들)", "마크 미너비니 (트렌드 & VCP)", "크리스티안 쿨라메기 (브레이크아웃)"],
+            [
+                "매수2국면",
+                "윌리엄 오닐 (컵 위드 핸들)",
+                "마크 미너비니 (트렌드 & VCP)",
+                "크리스티안 쿨라메기 (브레이크아웃)",
+            ],
         )
+    is_buy2 = strategy == "매수2국면"
     with f2:
-        min_rs = st.slider("최소 RS 강도", 30, 95, 70, disabled=st.session_state["scr_slider_lock"])
+        min_rs = st.slider("최소 RS 강도", 30, 95, 60 if is_buy2 else 70, disabled=st.session_state["scr_slider_lock"])
     with f3:
-        max_pullback = st.slider("최대 고점 괴리/수축 (%)", 5, 50, 20, disabled=st.session_state["scr_slider_lock"])
+        pullback_label = "최대 5-20일 이격폭 (%)" if is_buy2 else "최대 고점 괴리/수축 (%)"
+        max_pullback = st.slider(
+            pullback_label,
+            1 if is_buy2 else 5,
+            15 if is_buy2 else 50,
+            6 if is_buy2 else 20,
+            disabled=st.session_state["scr_slider_lock"],
+        )
     with f4:
         search_q = st.text_input("종목명 / 섹터 검색", placeholder="예: 삼성전자, 방산")
+
+    if is_buy2:
+        st.info(
+            "**📈 매수2국면 핵심 조건 (`시장이 알려주는 돈의 흐름에 올라타라`)**\n"
+            "- **세력선(20일선) 상승각 유지** + **생명선(5일선)이 20일선 데드크로스 직전에 지지·반등**\n"
+            "- **최상위 매수2국면**: 20일선 전 **14일 힛트선(숨겨진 세력선)**에서 선제 지지·반등 (피보나치 38.2% 강세 조정)\n"
+            "- **매수 루틴**: 조정 시 거래량 감소 → **1차** 거래량 증가+생명선 첫 돌파 → **2차** 생명선 붙이기(2~3일) → **3차** 재돌파 양봉 *(주봉 2국면 동반 시 강력)*"
+        )
 
     opt1, opt2 = st.columns([2, 3])
     with opt1:
@@ -1874,10 +2035,21 @@ elif st.session_state["view"] == "스크리너":
         st.caption(f"조건 충족: **{len(scored)}종목** (전체 {len(universe_df)}종목 중 · 기준일 {latest_date})")
 
     if scored.empty:
-        st.warning("현재 슬라이더 조건을 만족하는 종목이 없습니다. '최소 RS 강도'를 낮추거나 '최대 고점 괴리/수축 (%)'을 높여 보세요.")
+        st.warning("현재 슬라이더 조건을 만족하는 종목이 없습니다. '최소 RS 강도'를 낮추거나 최대 이격/괴리(%)를 높여 보세요.")
     else:
+        if is_buy2:
+            disp_cols = [
+                "코드", "종목명", "시장", "섹터", "현재가", "등락률(%)",
+                "매칭률(%)", "매수2국면유형", "5-20이격(%)", "최근최소이격(%)",
+                "주봉2국면", "RS", "20일거래대금(억)",
+            ]
+        else:
+            disp_cols = [
+                "코드", "종목명", "시장", "섹터", "시총(조)", "현재가", "등락률(%)",
+                "매칭률(%)", "RS", "52주고점괴리(%)", "최근수축폭(%)", "ADR(%)", "20일거래대금(억)",
+            ]
         st.dataframe(
-            scored[["코드", "종목명", "시장", "섹터", "시총(조)", "현재가", "등락률(%)", "매칭률(%)", "RS", "52주고점괴리(%)", "최근수축폭(%)", "ADR(%)", "20일거래대금(억)"]],
+            scored[disp_cols],
             use_container_width=True,
             hide_index=True,
         )
@@ -1894,7 +2066,12 @@ elif st.session_state["view"] == "스크리너":
             pick_code = scored.loc[scored["종목명"] == pick_name, "코드"].iloc[0]
             if pick_code in hist_map:
                 render_chart(
-                    build_stock_candle_chart(hist_map[pick_code], f"{pick_name} ({pick_code}) 일봉 & 이동평균선", 120)
+                    build_stock_candle_chart(
+                        hist_map[pick_code],
+                        f"{pick_name} ({pick_code}) 일봉 & 이동평균선",
+                        120,
+                        buy2_mode=is_buy2,
+                    )
                 )
         else:
             multi_n_map = {
@@ -1910,50 +2087,13 @@ elif st.session_state["view"] == "스크리너":
                 code = r["코드"]
                 if code not in hist_map:
                     continue
+                extra_tag = f" · {r['매수2국면유형']}" if is_buy2 else ""
                 m_title = (
                     f"{r['종목명']} ({code}) · {r['현재가']:,}원 ({r['등락률(%)']:+.2f}%) "
-                    f"· 매칭 {r['매칭률(%)']}% · RS {r['RS']}"
+                    f"· 매칭 {r['매칭률(%)']}% · RS {r['RS']}{extra_tag}"
                 )
                 with m_cols[idx_m % 2]:
-                    render_chart(build_stock_candle_chart(hist_map[code], m_title, 120))
-
-# -----------------------------------------------------------------------------
-# VIEW 3: 차트북
-# -----------------------------------------------------------------------------
-elif st.session_state["view"] == "차트북":
-    st.markdown(
-        f"#### 📖 주도주 차트북 <span style='font-size:0.88rem; color:#6b7280; font-weight:500;'>전체 {len(universe_df)}종목 대상 (코스피 {n_kospi} · 코스닥 {n_kosdaq})</span>",
-        unsafe_allow_html=True,
-    )
-    c_opt1, c_opt2, c_opt3 = st.columns([1.1, 1.5, 2.0])
-    with c_opt1:
-        top_n = st.selectbox("표시 종목 수", [6, 10, 16, 24], index=0)
-    with c_opt2:
-        sort_by = st.selectbox("정렬 기준", ["RS 강도순", "당일 등락률순", "시가총액순", "20일 거래대금순"], index=0)
-    with c_opt3:
-        mkt_filter = st.radio("시장 필터", ["전체", "KOSPI", "KOSDAQ"], horizontal=True)
-
-    cb_df = universe_df.copy()
-    if mkt_filter != "전체":
-        cb_df = cb_df[cb_df["시장"] == mkt_filter]
-
-    sort_col_map = {
-        "RS 강도순": "RS",
-        "당일 등락률순": "등락률(%)",
-        "시가총액순": "시총(조)",
-        "20일 거래대금순": "20일거래대금(억)",
-    }
-    cb_df = cb_df.sort_values(by=sort_col_map[sort_by], ascending=False).head(top_n)
-
-    cols = st.columns(2)
-    for i, (_, r) in enumerate(cb_df.iterrows()):
-        code = r["코드"]
-        if code not in hist_map:
-            continue
-        title = f"{r['종목명']} ({code}) · {r['현재가']:,}원 ({r['등락률(%)']:+.2f}%) · RS {r['RS']}"
-        with cols[i % 2]:
-            render_chart(build_stock_candle_chart(hist_map[code], title, 100))
-
+                    render_chart(build_stock_candle_chart(hist_map[code], m_title, 120, buy2_mode=is_buy2))
 # -----------------------------------------------------------------------------
 # VIEW 4: 차트모양 검색기
 # -----------------------------------------------------------------------------
