@@ -2022,82 +2022,99 @@ elif st.session_state["view"] == "스크리너":
     with f4:
         search_q = st.text_input("종목명 / 섹터 검색", placeholder="예: 삼성전자, 방산")
 
-    opt1, opt2 = st.columns([2, 3])
-    with opt1:
-        strict_filter = st.checkbox("슬라이더 조건 충족 종목만 필터링", value=True)
-
-    scored = score_strategies(universe_df, strategy, min_rs, float(max_pullback), strict_filter=strict_filter)
-    if search_q.strip():
-        q = search_q.strip().lower()
-        scored = scored[
-            scored["종목명"].str.lower().str.contains(q)
-            | scored["코드"].str.contains(q)
-            | scored["섹터"].str.lower().str.contains(q)
-        ]
-
-    with opt2:
-        st.caption(f"조건 충족: **{len(scored)}종목** (전체 {len(universe_df)}종목 중 · 기준일 {latest_date})")
-
-    if scored.empty:
-        st.warning("현재 슬라이더 조건을 만족하는 종목이 없습니다. '최소 RS 강도'를 낮추거나 최대 이격/괴리(%)를 높여 보세요.")
+    if is_buy2 and not st.session_state.get("is_unlocked", False):
+        st.info("🔒 **매수2국면** 전략은 비밀번호 인증 후 확인할 수 있습니다. (상단 `🔒` 버튼 또는 아래에서 로그인하세요)")
+        admin_pw = get_admin_password()
+        if not admin_pw:
+            st.error("비밀번호가 설정되어 있지 않습니다. Streamlit Cloud의 Settings → Secrets에 `ADMIN_PASSWORD`를 등록해 주세요.")
+        else:
+            pw_col1, _ = st.columns([1.4, 2.6])
+            with pw_col1:
+                with st.form("scr_buy2_login_form", clear_on_submit=True):
+                    pw_try = st.text_input("비밀번호 입력", type="password", placeholder="관리자 번호를 입력하세요")
+                    if st.form_submit_button("🔓 매수2국면 열기", type="primary", use_container_width=True):
+                        if pw_try == admin_pw:
+                            st.session_state["is_unlocked"] = True
+                            st.rerun()
+                        else:
+                            st.error("비밀번호가 일치하지 않습니다.")
     else:
-        if is_buy2:
-            disp_cols = [
-                "코드", "종목명", "시장", "섹터", "현재가", "등락률(%)",
-                "매칭률(%)", "매수2국면유형", "5-20이격(%)", "최근최소이격(%)",
-                "주봉2국면", "RS", "20일거래대금(억)",
+        opt1, opt2 = st.columns([2, 3])
+        with opt1:
+            strict_filter = st.checkbox("슬라이더 조건 충족 종목만 필터링", value=True)
+
+        scored = score_strategies(universe_df, strategy, min_rs, float(max_pullback), strict_filter=strict_filter)
+        if search_q.strip():
+            q = search_q.strip().lower()
+            scored = scored[
+                scored["종목명"].str.lower().str.contains(q)
+                | scored["코드"].str.contains(q)
+                | scored["섹터"].str.lower().str.contains(q)
             ]
+
+        with opt2:
+            st.caption(f"조건 충족: **{len(scored)}종목** (전체 {len(universe_df)}종목 중 · 기준일 {latest_date})")
+
+        if scored.empty:
+            st.warning("현재 슬라이더 조건을 만족하는 종목이 없습니다. '최소 RS 강도'를 낮추거나 최대 이격/괴리(%)를 높여 보세요.")
         else:
-            disp_cols = [
-                "코드", "종목명", "시장", "섹터", "시총(조)", "현재가", "등락률(%)",
-                "매칭률(%)", "RS", "52주고점괴리(%)", "최근수축폭(%)", "ADR(%)", "20일거래대금(억)",
-            ]
-        st.dataframe(
-            scored[disp_cols],
-            use_container_width=True,
-            hide_index=True,
-        )
+            if is_buy2:
+                disp_cols = [
+                    "코드", "종목명", "시장", "섹터", "현재가", "등락률(%)",
+                    "매칭률(%)", "매수2국면유형", "5-20이격(%)", "최근최소이격(%)",
+                    "주봉2국면", "RS", "20일거래대금(억)",
+                ]
+            else:
+                disp_cols = [
+                    "코드", "종목명", "시장", "섹터", "시총(조)", "현재가", "등락률(%)",
+                    "매칭률(%)", "RS", "52주고점괴리(%)", "최근수축폭(%)", "ADR(%)", "20일거래대금(억)",
+                ]
+            st.dataframe(
+                scored[disp_cols],
+                use_container_width=True,
+                hide_index=True,
+            )
 
-        chart_view_mode = st.radio(
-            "차트 보기 방식",
-            ["1개 상세 보기", "상위 6개 모아보기", "상위 12개 모아보기", "상위 30개 모아보기"],
-            horizontal=True,
-            key="scr_chart_view_mode",
-        )
+            chart_view_mode = st.radio(
+                "차트 보기 방식",
+                ["1개 상세 보기", "상위 6개 모아보기", "상위 12개 모아보기", "상위 30개 모아보기"],
+                horizontal=True,
+                key="scr_chart_view_mode",
+            )
 
-        if chart_view_mode == "1개 상세 보기":
-            pick_name = st.selectbox("차트 상세 보기 종목 선택", scored["종목명"].tolist())
-            pick_code = scored.loc[scored["종목명"] == pick_name, "코드"].iloc[0]
-            if pick_code in hist_map:
-                render_chart(
-                    build_stock_candle_chart(
-                        hist_map[pick_code],
-                        f"{pick_name} ({pick_code}) 일봉 & 이동평균선",
-                        120,
-                        buy2_mode=is_buy2,
+            if chart_view_mode == "1개 상세 보기":
+                pick_name = st.selectbox("차트 상세 보기 종목 선택", scored["종목명"].tolist())
+                pick_code = scored.loc[scored["종목명"] == pick_name, "코드"].iloc[0]
+                if pick_code in hist_map:
+                    render_chart(
+                        build_stock_candle_chart(
+                            hist_map[pick_code],
+                            f"{pick_name} ({pick_code}) 일봉 & 이동평균선",
+                            120,
+                            buy2_mode=is_buy2,
+                        )
                     )
-                )
-        else:
-            multi_n_map = {
-                "상위 6개 모아보기": 6,
-                "상위 12개 모아보기": 12,
-                "상위 30개 모아보기": 30,
-            }
-            multi_n = multi_n_map.get(chart_view_mode, 12)
-            top_scored = scored.head(multi_n)
-            st.caption(f"조건 충족 상위 **{len(top_scored)}종목** 일봉 차트 (매칭률 · RS 순)")
-            m_cols = st.columns(2)
-            for idx_m, (_, r) in enumerate(top_scored.iterrows()):
-                code = r["코드"]
-                if code not in hist_map:
-                    continue
-                extra_tag = f" · {r['매수2국면유형']}" if is_buy2 else ""
-                m_title = (
-                    f"{r['종목명']} ({code}) · {r['현재가']:,}원 ({r['등락률(%)']:+.2f}%) "
-                    f"· 매칭 {r['매칭률(%)']}% · RS {r['RS']}{extra_tag}"
-                )
-                with m_cols[idx_m % 2]:
-                    render_chart(build_stock_candle_chart(hist_map[code], m_title, 120, buy2_mode=is_buy2))
+            else:
+                multi_n_map = {
+                    "상위 6개 모아보기": 6,
+                    "상위 12개 모아보기": 12,
+                    "상위 30개 모아보기": 30,
+                }
+                multi_n = multi_n_map.get(chart_view_mode, 12)
+                top_scored = scored.head(multi_n)
+                st.caption(f"조건 충족 상위 **{len(top_scored)}종목** 일봉 차트 (매칭률 · RS 순)")
+                m_cols = st.columns(2)
+                for idx_m, (_, r) in enumerate(top_scored.iterrows()):
+                    code = r["코드"]
+                    if code not in hist_map:
+                        continue
+                    extra_tag = f" · {r['매수2국면유형']}" if is_buy2 else ""
+                    m_title = (
+                        f"{r['종목명']} ({code}) · {r['현재가']:,}원 ({r['등락률(%)']:+.2f}%) "
+                        f"· 매칭 {r['매칭률(%)']}% · RS {r['RS']}{extra_tag}"
+                    )
+                    with m_cols[idx_m % 2]:
+                        render_chart(build_stock_candle_chart(hist_map[code], m_title, 120, buy2_mode=is_buy2))
 # -----------------------------------------------------------------------------
 # VIEW 4: 차트모양 검색기
 # -----------------------------------------------------------------------------
@@ -2291,9 +2308,19 @@ elif st.session_state["view"] == "엑셀 내보내기":
     st.markdown("#### 📥 KRX 전체 스크리닝 데이터 엑셀(.xlsx) 다운로드")
     st.write(f"기준일 **{latest_date}** 기준 KRX 주요 {len(universe_df)}개 종목의 주가, 등락률, RS, 52주 고/저점 괴리, ADR, 거래대금 데이터를 엑셀 파일로 저장합니다.")
 
+    buy2_private_cols = [
+        "세력선상승", "데드미발생", "5-20이격(%)", "최근최소이격(%)",
+        "힛트선지지", "생명선반등", "매수2거래량", "2060정배열",
+        "기준선상회", "주봉2국면", "매수2국면유형",
+    ]
+    if st.session_state.get("is_unlocked", False):
+        export_df = universe_df
+    else:
+        export_df = universe_df.drop(columns=[c for c in buy2_private_cols if c in universe_df.columns])
+
     buffer = io.BytesIO()
     with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
-        universe_df.to_excel(writer, index=False, sheet_name="KRX_스크리닝")
+        export_df.to_excel(writer, index=False, sheet_name="KRX_스크리닝")
         if not kospi_df.empty:
             kospi_df.tail(60).to_excel(writer, sheet_name="KOSPI_최근60일")
         if not kosdaq_df.empty:
@@ -2306,7 +2333,7 @@ elif st.session_state["view"] == "엑셀 내보내기":
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         type="primary",
     )
-    st.dataframe(universe_df, use_container_width=True, hide_index=True)
+    st.dataframe(export_df, use_container_width=True, hide_index=True)
 
 # -----------------------------------------------------------------------------
 # VIEW 6: 🔑 키움증권 공식 REST API 연동 & 사이트 잠금 · 연구 노트
