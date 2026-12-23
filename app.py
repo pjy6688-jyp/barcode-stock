@@ -935,6 +935,55 @@ def _build_universe_dataset(
         else:
             buy2_type = "해당없음"
 
+        # 매수2국면 매수 발생일 및 매수 가격 탐지 (최근 20거래일 기준)
+        buy2_signal_date = "-"
+        buy2_signal_price = 0
+        if buy2_ma20_up and no_dead_cross and len(df) >= 26:
+            lookback_start = max(25, len(df) - 20)
+            best_idx = None
+            fallback_idx = None
+
+            for idx_i in range(len(df) - 1, lookback_start - 1, -1):
+                c_i = float(df["Close"].iloc[idx_i])
+                o_i = float(df["Open"].iloc[idx_i])
+                l_i = float(df["Low"].iloc[idx_i])
+                v_i = float(df["Volume"].iloc[idx_i])
+                s5_i = df["SMA5"].iloc[idx_i]
+                s14_i = df["SMA14"].iloc[idx_i]
+                s20_i = df["SMA20"].iloc[idx_i]
+                s20_p5 = df["SMA20"].iloc[idx_i - 5]
+
+                if pd.isna(s5_i) or pd.isna(s14_i) or pd.isna(s20_i) or pd.isna(s20_p5):
+                    continue
+                s5_i, s14_i, s20_i, s20_p5 = float(s5_i), float(s14_i), float(s20_i), float(s20_p5)
+                if not (s20_i > s20_p5 and s5_i >= s20_i * 0.993):
+                    continue
+
+                prev_c_i = float(df["Close"].iloc[idx_i - 1])
+                prev_v_i = float(df["Volume"].iloc[idx_i - 1])
+                prev_s5_i = float(df["SMA5"].iloc[idx_i - 1]) if pd.notna(df["SMA5"].iloc[idx_i - 1]) else s5_i
+                recent_low5 = float(df["Low"].iloc[max(0, idx_i - 4) : idx_i + 1].min())
+                near_ma = (recent_low5 <= s14_i * 1.04) or (((s5_i - s20_i) / max(1.0, s20_i)) * 100.0 <= 5.0)
+                is_bull_i = c_i >= o_i
+
+                # 1순위: 5일선 아래 눌림 후 당일 5일선 돌파 양봉(또는 14/20일선 지지 반등 양봉 + 거래량 증가)
+                cross_up_5 = (prev_c_i < prev_s5_i * 1.005) and (c_i >= s5_i) and is_bull_i
+                support_bounce = near_ma and is_bull_i and (c_i >= s5_i * 0.995) and (v_i >= prev_v_i * 1.1)
+
+                if near_ma and (cross_up_5 or support_bounce):
+                    best_idx = idx_i
+                    break
+                if fallback_idx is None and near_ma and (c_i >= s5_i * 0.995) and (is_bull_i or s5_i >= prev_s5_i):
+                    fallback_idx = idx_i
+
+            chosen_idx = best_idx if best_idx is not None else fallback_idx
+            if chosen_idx is None and life5_turn_up:
+                chosen_idx = len(df) - 1
+
+            if chosen_idx is not None:
+                buy2_signal_date = df.index[chosen_idx].strftime("%Y-%m-%d")
+                buy2_signal_price = int(round(float(df["Close"].iloc[chosen_idx])))
+
         rows.append({
             "코드": code,
             "종목명": name,
@@ -965,17 +1014,80 @@ def _build_universe_dataset(
             "기준선상회": above_base240,
             "주봉2국면": weekly_buy2,
             "매수2국면유형": buy2_type,
+            "매수발생일": buy2_signal_date,
+            "매수가격": buy2_signal_price,
             "RS점수원본": ret3m * 0.6 + ret6m * 0.4,
         })
+def build_stock_candle_chart(
+    df: pd.DataFrame,
+    title: str,
+    days: int = 120,
+    buy2_mode: bool = False,
+    buy_date: str | None = None,
+    buy_price: float | None = None,
+) -> go.Figure:
+    """개별 종목 일봉 캔들차트(일반: 20EMA/50/150SMA, 매수2국면: 5/14/20/60/240일선 + 매수위치 표기)와 거래량을 생성합니다."""
+    sub = df.tail(days).copy()
+    x_labels = [d.strftime("%y-%m-%d") for d in sub.index]
+    vol_colors = ["#e11d48" if c >= o else "#2563eb" for o, c in zip(sub["Open"], sub["Close"])]
 
-    summary_df = pd.DataFrame(rows)
-    if not summary_df.empty:
-        summary_df["RS"] = (summary_df["RS점수원본"].rank(pct=True) * 99).round().astype(int).clip(1, 99)
-        summary_df.drop(columns=["RS점수원본"], inplace=True)
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.04, row_heights=[0.74, 0.26])
+    fig.add_trace(
+        go.Candlestick(
+            x=x_labels,
+            open=sub["Open"],
+            high=sub["High"],
+            low=sub["Low"],
+            close=sub["Close"],
+            increasing_line_color="#e11d48",
+            increasing_fillcolor="#e11d48",
+            decreasing_line_color="#2563eb",
+            decreasing_fillcolor="#2563eb",
+            name="일봉",
+            showlegend=False,
+        ),
+        row=1,
+        col=1,
+    )
+    if buy2_mode:
+        if "SMA5" in sub.columns:
+            fig.add_trace(go.Scatter(x=x_labels, y=sub["SMA5"], name="5일선", line=dict(color="#ef4444", width=1.8)), row=1, col=1)
+        if "SMA14" in sub.columns:
+            fig.add_trace(go.Scatter(x=x_labels, y=sub["SMA14"], name="14일선", line=dict(color="#10b981", width=1.3, dash="dot")), row=1, col=1)
+        if "SMA20" in sub.columns:
+            fig.add_trace(go.Scatter(x=x_labels, y=sub["SMA20"], name="20일선", line=dict(color="#111827", width=2.0)), row=1, col=1)
+        if "SMA60" in sub.columns:
+            fig.add_trace(go.Scatter(x=x_labels, y=sub["SMA60"], name="60일선", line=dict(color="#2563eb", width=1.5)), row=1, col=1)
+        if "SMA240" in sub.columns and sub["SMA240"].notna().any():
+            fig.add_trace(go.Scatter(x=x_labels, y=sub["SMA240"], name="240일선", line=dict(color="#7c2d12", width=1.4)), row=1, col=1)
 
-    if above50_list:
-        breadth_df = pd.concat(above50_list, axis=1)
-        breadth_pct = (breadth_df.mean(axis=1) * 100).dropna()
+        # 차트 위 매수 발생 위치 마커(▲) 및 매수 가격 표기
+        if buy_date and buy_date != "-":
+            full_dates = [d.strftime("%Y-%m-%d") for d in sub.index]
+            if buy_date in full_dates:
+                b_pos = full_dates.index(buy_date)
+                b_x = x_labels[b_pos]
+                b_low = float(sub["Low"].iloc[b_pos])
+                b_p = int(round(buy_price)) if buy_price and buy_price > 0 else int(round(float(sub["Close"].iloc[b_pos])))
+                y_span = max(1.0, float(sub["High"].max()) - float(sub["Low"].min()))
+                marker_y = b_low - y_span * 0.045
+
+                fig.add_trace(
+                    go.Scatter(
+                        x=[b_x],
+                        y=[marker_y],
+                        mode="markers+text",
+                        name="매수위치",
+                        marker=dict(symbol="triangle-up", size=13, color="#e11d48", line=dict(color="#ffffff", width=1)),
+                        text=[f"매수 {b_p:,}원"],
+                        textposition="bottom center",
+                        textfont=dict(size=10, color="#e11d48", family="sans-serif"),
+                        hovertext=[f"매수발생일: {buy_date}<br>매수가격: {b_p:,}원"],
+                        hoverinfo="text",
+                    ),
+                    row=1,
+                    col=1,
+                )
     else:
         breadth_pct = pd.Series(dtype=float)
 
@@ -2061,8 +2173,8 @@ elif st.session_state["view"] == "스크리너":
             if is_buy2:
                 disp_cols = [
                     "코드", "종목명", "시장", "섹터", "현재가", "등락률(%)",
-                    "매칭률(%)", "매수2국면유형", "5-20이격(%)", "최근최소이격(%)",
-                    "주봉2국면", "RS", "20일거래대금(억)",
+                    "매칭률(%)", "매수2국면유형", "매수발생일", "매수가격",
+                    "5-20이격(%)", "주봉2국면", "RS", "20일거래대금(억)",
                 ]
             else:
                 disp_cols = [
@@ -2084,14 +2196,57 @@ elif st.session_state["view"] == "스크리너":
 
             if chart_view_mode == "1개 상세 보기":
                 pick_name = st.selectbox("차트 상세 보기 종목 선택", scored["종목명"].tolist())
-                pick_code = scored.loc[scored["종목명"] == pick_name, "코드"].iloc[0]
+                pick_row = scored.loc[scored["종목명"] == pick_name].iloc[0]
+                pick_code = pick_row["코드"]
                 if pick_code in hist_map:
+                    b_date = str(pick_row.get("매수발생일", "-")) if is_buy2 else None
+                    b_price = float(pick_row.get("매수가격", 0)) if is_buy2 else None
+                    buy_tag = f" · 매수 {b_date} ({int(b_price):,}원)" if (is_buy2 and b_date and b_date != "-" and b_price) else ""
                     render_chart(
                         build_stock_candle_chart(
                             hist_map[pick_code],
-                            f"{pick_name} ({pick_code}) 일봉 & 이동평균선",
+                            f"{pick_name} ({pick_code}) 일봉 & 이동평균선{buy_tag}",
                             120,
                             buy2_mode=is_buy2,
+                            buy_date=b_date,
+                            buy_price=b_price,
+                        )
+                    )
+            else:
+                multi_n_map = {
+                    "상위 6개 모아보기": 6,
+                    "상위 12개 모아보기": 12,
+                    "상위 30개 모아보기": 30,
+                }
+                multi_n = multi_n_map.get(chart_view_mode, 12)
+                top_scored = scored.head(multi_n)
+                st.caption(f"조건 충족 상위 **{len(top_scored)}종목** 일봉 차트 (매칭률 · RS 순)")
+                m_cols = st.columns(2)
+                for idx_m, (_, r) in enumerate(top_scored.iterrows()):
+                    code = r["코드"]
+                    if code not in hist_map:
+                        continue
+                    b_date = str(r.get("매수발생일", "-")) if is_buy2 else None
+                    b_price = float(r.get("매수가격", 0)) if is_buy2 else None
+                    extra_tag = ""
+                    if is_buy2:
+                        extra_tag = f" · {r['매수2국면유형']}"
+                        if b_date and b_date != "-" and b_price:
+                            extra_tag += f" · 매수 {b_date[2:]}({int(b_price):,}원)"
+                    m_title = (
+                        f"{r['종목명']} ({code}) · {r['현재가']:,}원 ({r['등락률(%)']:+.2f}%) "
+                        f"· 매칭 {r['매칭률(%)']}% · RS {r['RS']}{extra_tag}"
+                    )
+                    with m_cols[idx_m % 2]:
+                        render_chart(
+                            build_stock_candle_chart(
+                                hist_map[code],
+                                m_title,
+                                120,
+                                buy2_mode=is_buy2,
+                                buy_date=b_date,
+                                buy_price=b_price,
+                            )
                         )
                     )
             else:
@@ -2311,7 +2466,7 @@ elif st.session_state["view"] == "엑셀 내보내기":
     buy2_private_cols = [
         "세력선상승", "데드미발생", "5-20이격(%)", "최근최소이격(%)",
         "힛트선지지", "생명선반등", "매수2거래량", "2060정배열",
-        "기준선상회", "주봉2국면", "매수2국면유형",
+        "기준선상회", "주봉2국면", "매수2국면유형", "매수발생일", "매수가격",
     ]
     if st.session_state.get("is_unlocked", False):
         export_df = universe_df
