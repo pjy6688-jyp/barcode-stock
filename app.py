@@ -925,11 +925,11 @@ def _build_universe_dataset(
         # 매수2국면 세부 유형 분류
         if buy2_ma20_up and no_dead_cross:
             if hit14_support and life5_turn_up:
-                buy2_type = "최상위(14일 힛트선)"
+                buy2_type = "최상위(14일선 지지)"
             elif min_gap5_20 <= 3.5 and life5_turn_up:
-                buy2_type = "정석(20일 세력선)"
+                buy2_type = "정석(20일선 지지)"
             elif cur_gap5_20 <= 6.0 and life5_turn_up:
-                buy2_type = "생명선 강세조정"
+                buy2_type = "5일선 강세조정"
             else:
                 buy2_type = "상승 진행형"
         else:
@@ -1460,8 +1460,20 @@ def build_breadth_chart(breadth_pct: pd.Series, days: int) -> go.Figure:
     )
     fig.add_hline(y=80, line_dash="dash", line_color="#e11d48", annotation_text="과열 (80%)")
     fig.add_hline(y=20, line_dash="dash", line_color="#2563eb", annotation_text="과매도 (20%)")
+    fig.update_layout(
+        title=dict(text="시장 체력 (50일선 상회 종목 비율 %)", font=dict(size=14, color="#191f28")),
+        height=310,
+        margin=dict(l=10, r=10, t=36, b=20),
+        plot_bgcolor="#ffffff",
+        paper_bgcolor="#ffffff",
+        yaxis=dict(range=[0, 100], showgrid=True, gridcolor="#f1f5f9"),
+        xaxis=dict(showgrid=False),
+    )
+    return fig
+
+
 def build_stock_candle_chart(df: pd.DataFrame, title: str, days: int = 120, buy2_mode: bool = False) -> go.Figure:
-    """개별 종목 일봉 캔들차트(일반: 20EMA/50/150SMA, 매수2국면: 5생명/14힛트/20세력/60수급/240기준선)와 거래량을 생성합니다."""
+    """개별 종목 일봉 캔들차트(일반: 20EMA/50/150SMA, 매수2국면: 5/14/20/60/240일선)와 거래량을 생성합니다."""
     sub = df.tail(days).copy()
     x_labels = [d.strftime("%y-%m-%d") for d in sub.index]
     vol_colors = ["#e11d48" if c >= o else "#2563eb" for o, c in zip(sub["Open"], sub["Close"])]
@@ -1486,15 +1498,15 @@ def build_stock_candle_chart(df: pd.DataFrame, title: str, days: int = 120, buy2
     )
     if buy2_mode:
         if "SMA5" in sub.columns:
-            fig.add_trace(go.Scatter(x=x_labels, y=sub["SMA5"], name="5일(생명선)", line=dict(color="#ef4444", width=1.8)), row=1, col=1)
+            fig.add_trace(go.Scatter(x=x_labels, y=sub["SMA5"], name="5일선", line=dict(color="#ef4444", width=1.8)), row=1, col=1)
         if "SMA14" in sub.columns:
-            fig.add_trace(go.Scatter(x=x_labels, y=sub["SMA14"], name="14일(힛트선)", line=dict(color="#10b981", width=1.3, dash="dot")), row=1, col=1)
+            fig.add_trace(go.Scatter(x=x_labels, y=sub["SMA14"], name="14일선", line=dict(color="#10b981", width=1.3, dash="dot")), row=1, col=1)
         if "SMA20" in sub.columns:
-            fig.add_trace(go.Scatter(x=x_labels, y=sub["SMA20"], name="20일(세력선)", line=dict(color="#111827", width=2.0)), row=1, col=1)
+            fig.add_trace(go.Scatter(x=x_labels, y=sub["SMA20"], name="20일선", line=dict(color="#111827", width=2.0)), row=1, col=1)
         if "SMA60" in sub.columns:
-            fig.add_trace(go.Scatter(x=x_labels, y=sub["SMA60"], name="60일(수급선)", line=dict(color="#2563eb", width=1.5)), row=1, col=1)
+            fig.add_trace(go.Scatter(x=x_labels, y=sub["SMA60"], name="60일선", line=dict(color="#2563eb", width=1.5)), row=1, col=1)
         if "SMA240" in sub.columns and sub["SMA240"].notna().any():
-            fig.add_trace(go.Scatter(x=x_labels, y=sub["SMA240"], name="240일(기준선)", line=dict(color="#7c2d12", width=1.4)), row=1, col=1)
+            fig.add_trace(go.Scatter(x=x_labels, y=sub["SMA240"], name="240일선", line=dict(color="#7c2d12", width=1.4)), row=1, col=1)
     else:
         if "EMA20" in sub.columns:
             fig.add_trace(go.Scatter(x=x_labels, y=sub["EMA20"], name="20EMA", line=dict(color="#10b981", width=1.2)), row=1, col=1)
@@ -2009,14 +2021,6 @@ elif st.session_state["view"] == "스크리너":
         )
     with f4:
         search_q = st.text_input("종목명 / 섹터 검색", placeholder="예: 삼성전자, 방산")
-
-    if is_buy2:
-        st.info(
-            "**📈 매수2국면 핵심 조건 (`시장이 알려주는 돈의 흐름에 올라타라`)**\n"
-            "- **세력선(20일선) 상승각 유지** + **생명선(5일선)이 20일선 데드크로스 직전에 지지·반등**\n"
-            "- **최상위 매수2국면**: 20일선 전 **14일 힛트선(숨겨진 세력선)**에서 선제 지지·반등 (피보나치 38.2% 강세 조정)\n"
-            "- **매수 루틴**: 조정 시 거래량 감소 → **1차** 거래량 증가+생명선 첫 돌파 → **2차** 생명선 붙이기(2~3일) → **3차** 재돌파 양봉 *(주봉 2국면 동반 시 강력)*"
-        )
 
     opt1, opt2 = st.columns([2, 3])
     with opt1:
