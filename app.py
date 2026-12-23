@@ -1018,76 +1018,16 @@ def _build_universe_dataset(
             "매수가격": buy2_signal_price,
             "RS점수원본": ret3m * 0.6 + ret6m * 0.4,
         })
-def build_stock_candle_chart(
-    df: pd.DataFrame,
-    title: str,
-    days: int = 120,
-    buy2_mode: bool = False,
-    buy_date: str | None = None,
-    buy_price: float | None = None,
-) -> go.Figure:
-    """개별 종목 일봉 캔들차트(일반: 20EMA/50/150SMA, 매수2국면: 5/14/20/60/240일선 + 매수위치 표기)와 거래량을 생성합니다."""
-    sub = df.tail(days).copy()
-    x_labels = [d.strftime("%y-%m-%d") for d in sub.index]
-    vol_colors = ["#e11d48" if c >= o else "#2563eb" for o, c in zip(sub["Open"], sub["Close"])]
 
-    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.04, row_heights=[0.74, 0.26])
-    fig.add_trace(
-        go.Candlestick(
-            x=x_labels,
-            open=sub["Open"],
-            high=sub["High"],
-            low=sub["Low"],
-            close=sub["Close"],
-            increasing_line_color="#e11d48",
-            increasing_fillcolor="#e11d48",
-            decreasing_line_color="#2563eb",
-            decreasing_fillcolor="#2563eb",
-            name="일봉",
-            showlegend=False,
-        ),
-        row=1,
-        col=1,
-    )
-    if buy2_mode:
-        if "SMA5" in sub.columns:
-            fig.add_trace(go.Scatter(x=x_labels, y=sub["SMA5"], name="5일선", line=dict(color="#ef4444", width=1.8)), row=1, col=1)
-        if "SMA14" in sub.columns:
-            fig.add_trace(go.Scatter(x=x_labels, y=sub["SMA14"], name="14일선", line=dict(color="#10b981", width=1.3, dash="dot")), row=1, col=1)
-        if "SMA20" in sub.columns:
-            fig.add_trace(go.Scatter(x=x_labels, y=sub["SMA20"], name="20일선", line=dict(color="#111827", width=2.0)), row=1, col=1)
-        if "SMA60" in sub.columns:
-            fig.add_trace(go.Scatter(x=x_labels, y=sub["SMA60"], name="60일선", line=dict(color="#2563eb", width=1.5)), row=1, col=1)
-        if "SMA240" in sub.columns and sub["SMA240"].notna().any():
-            fig.add_trace(go.Scatter(x=x_labels, y=sub["SMA240"], name="240일선", line=dict(color="#7c2d12", width=1.4)), row=1, col=1)
+    summary_df = pd.DataFrame(rows)
+    if not summary_df.empty:
+        ranks = summary_df["RS점수원본"].rank(pct=True) * 98 + 1
+        summary_df["RS"] = ranks.round().astype(int)
+        summary_df = summary_df.drop(columns=["RS점수원본"])
 
-        # 차트 위 매수 발생 위치 마커(▲) 및 매수 가격 표기
-        if buy_date and buy_date != "-":
-            full_dates = [d.strftime("%Y-%m-%d") for d in sub.index]
-            if buy_date in full_dates:
-                b_pos = full_dates.index(buy_date)
-                b_x = x_labels[b_pos]
-                b_low = float(sub["Low"].iloc[b_pos])
-                b_p = int(round(buy_price)) if buy_price and buy_price > 0 else int(round(float(sub["Close"].iloc[b_pos])))
-                y_span = max(1.0, float(sub["High"].max()) - float(sub["Low"].min()))
-                marker_y = b_low - y_span * 0.045
-
-                fig.add_trace(
-                    go.Scatter(
-                        x=[b_x],
-                        y=[marker_y],
-                        mode="markers+text",
-                        name="매수위치",
-                        marker=dict(symbol="triangle-up", size=13, color="#e11d48", line=dict(color="#ffffff", width=1)),
-                        text=[f"매수 {b_p:,}원"],
-                        textposition="bottom center",
-                        textfont=dict(size=10, color="#e11d48", family="sans-serif"),
-                        hovertext=[f"매수발생일: {buy_date}<br>매수가격: {b_p:,}원"],
-                        hoverinfo="text",
-                    ),
-                    row=1,
-                    col=1,
-                )
+    if above50_list:
+        breadth_df = pd.concat(above50_list, axis=1)
+        breadth_pct = (breadth_df.mean(axis=1) * 100.0).dropna()
     else:
         breadth_pct = pd.Series(dtype=float)
 
@@ -1584,8 +1524,15 @@ def build_breadth_chart(breadth_pct: pd.Series, days: int) -> go.Figure:
     return fig
 
 
-def build_stock_candle_chart(df: pd.DataFrame, title: str, days: int = 120, buy2_mode: bool = False) -> go.Figure:
-    """개별 종목 일봉 캔들차트(일반: 20EMA/50/150SMA, 매수2국면: 5/14/20/60/240일선)와 거래량을 생성합니다."""
+def build_stock_candle_chart(
+    df: pd.DataFrame,
+    title: str,
+    days: int = 120,
+    buy2_mode: bool = False,
+    buy_date: str | None = None,
+    buy_price: float | None = None,
+) -> go.Figure:
+    """개별 종목 일봉 캔들차트(일반: 20EMA/50/150SMA, 매수2국면: 5/14/20/60/240일선 + 매수위치 표기)와 거래량을 생성합니다."""
     sub = df.tail(days).copy()
     x_labels = [d.strftime("%y-%m-%d") for d in sub.index]
     vol_colors = ["#e11d48" if c >= o else "#2563eb" for o, c in zip(sub["Open"], sub["Close"])]
@@ -1619,6 +1566,34 @@ def build_stock_candle_chart(df: pd.DataFrame, title: str, days: int = 120, buy2
             fig.add_trace(go.Scatter(x=x_labels, y=sub["SMA60"], name="60일선", line=dict(color="#2563eb", width=1.5)), row=1, col=1)
         if "SMA240" in sub.columns and sub["SMA240"].notna().any():
             fig.add_trace(go.Scatter(x=x_labels, y=sub["SMA240"], name="240일선", line=dict(color="#7c2d12", width=1.4)), row=1, col=1)
+
+        # 차트 위 매수 발생 위치 마커(▲) 및 매수 가격 표기
+        if buy_date and buy_date != "-":
+            full_dates = [d.strftime("%Y-%m-%d") for d in sub.index]
+            if buy_date in full_dates:
+                b_pos = full_dates.index(buy_date)
+                b_x = x_labels[b_pos]
+                b_low = float(sub["Low"].iloc[b_pos])
+                b_p = int(round(buy_price)) if buy_price and buy_price > 0 else int(round(float(sub["Close"].iloc[b_pos])))
+                y_span = max(1.0, float(sub["High"].max()) - float(sub["Low"].min()))
+                marker_y = b_low - y_span * 0.045
+
+                fig.add_trace(
+                    go.Scatter(
+                        x=[b_x],
+                        y=[marker_y],
+                        mode="markers+text",
+                        name="매수위치",
+                        marker=dict(symbol="triangle-up", size=13, color="#e11d48", line=dict(color="#ffffff", width=1)),
+                        text=[f"매수 {b_p:,}원"],
+                        textposition="bottom center",
+                        textfont=dict(size=10, color="#e11d48", family="sans-serif"),
+                        hovertext=[f"매수발생일: {buy_date}<br>매수가격: {b_p:,}원"],
+                        hoverinfo="text",
+                    ),
+                    row=1,
+                    col=1,
+                )
     else:
         if "EMA20" in sub.columns:
             fig.add_trace(go.Scatter(x=x_labels, y=sub["EMA20"], name="20EMA", line=dict(color="#10b981", width=1.2)), row=1, col=1)
@@ -2248,28 +2223,49 @@ elif st.session_state["view"] == "스크리너":
                                 buy_price=b_price,
                             )
                         )
-                    )
-            else:
-                multi_n_map = {
-                    "상위 6개 모아보기": 6,
-                    "상위 12개 모아보기": 12,
-                    "상위 30개 모아보기": 30,
-                }
-                multi_n = multi_n_map.get(chart_view_mode, 12)
-                top_scored = scored.head(multi_n)
-                st.caption(f"조건 충족 상위 **{len(top_scored)}종목** 일봉 차트 (매칭률 · RS 순)")
-                m_cols = st.columns(2)
-                for idx_m, (_, r) in enumerate(top_scored.iterrows()):
-                    code = r["코드"]
-                    if code not in hist_map:
-                        continue
-                    extra_tag = f" · {r['매수2국면유형']}" if is_buy2 else ""
-                    m_title = (
-                        f"{r['종목명']} ({code}) · {r['현재가']:,}원 ({r['등락률(%)']:+.2f}%) "
-                        f"· 매칭 {r['매칭률(%)']}% · RS {r['RS']}{extra_tag}"
-                    )
-                    with m_cols[idx_m % 2]:
-                        render_chart(build_stock_candle_chart(hist_map[code], m_title, 120, buy2_mode=is_buy2))
+
+# -----------------------------------------------------------------------------
+# VIEW 3: 차트북
+# -----------------------------------------------------------------------------
+elif st.session_state["view"] == "차트북":
+    st.markdown(f"#### 📚 KRX 주도주 차트북 <span style='font-size:0.88rem; color:#6b7280; font-weight:500;'>기준일 {latest_date}</span>", unsafe_allow_html=True)
+    cb1, cb2, cb3, cb4 = st.columns([1.2, 1.3, 1.3, 1.2])
+    with cb1:
+        cb_mkt = st.selectbox("시장", ["전체", "KOSPI", "KOSDAQ"], key="cb_mkt")
+    with cb2:
+        cb_sort = st.selectbox("정렬 기준", ["RS 높은순", "등락률 높은순", "20일거래대금순", "시총순"], key="cb_sort")
+    with cb3:
+        cb_cnt = st.selectbox("표시 개수", [10, 20, 30], index=0, key="cb_cnt")
+    with cb4:
+        cb_q = st.text_input("종목 검색", placeholder="종목명/코드", key="cb_q")
+
+    cb_df = universe_df.copy()
+    if cb_mkt != "전체":
+        cb_df = cb_df[cb_df["시장"] == cb_mkt]
+    if cb_q.strip():
+        q = cb_q.strip().lower()
+        cb_df = cb_df[cb_df["종목명"].str.lower().str.contains(q) | cb_df["코드"].str.contains(q)]
+
+    sort_col_map = {
+        "RS 높은순": "RS",
+        "등락률 높은순": "등락률(%)",
+        "20일거래대금순": "20일거래대금(억)",
+        "시총순": "시총(조)",
+    }
+    cb_df = cb_df.sort_values(by=sort_col_map[cb_sort], ascending=False).head(cb_cnt)
+
+    if cb_df.empty:
+        st.info("표시할 종목이 없습니다.")
+    else:
+        c_cols = st.columns(2)
+        for idx_c, (_, r) in enumerate(cb_df.iterrows()):
+            code = r["코드"]
+            if code not in hist_map:
+                continue
+            c_title = f"{r['종목명']} ({code}) · {r['현재가']:,}원 ({r['등락률(%)']:+.2f}%) · RS {r['RS']}"
+            with c_cols[idx_c % 2]:
+                render_chart(build_stock_candle_chart(hist_map[code], c_title, 120))
+
 # -----------------------------------------------------------------------------
 # VIEW 4: 차트모양 검색기
 # -----------------------------------------------------------------------------
