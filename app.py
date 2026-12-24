@@ -291,6 +291,64 @@ def get_blog_url() -> str:
         pass
     env_url = str(os.environ.get("BLOG_URL", "")).strip()
     return env_url if env_url else DEFAULT_BLOG_URL
+
+
+def get_refresh_slots() -> tuple[str, str]:
+    """
+    현재 한국시간(KST) 기준으로 가장 최근 지난 정기 갱신 시각
+    (09:10 · 12:00 · 15:00 · 15:30 · 18:00 · 20:05)의 캐시 키와 표시 라벨을 반환합니다.
+    """
+    now_kst = datetime.now(KST)
+    cur_hm = (now_kst.hour, now_kst.minute)
+    chosen_dt = now_kst.date()
+    chosen_hm = None
+
+    for h, m in SCHEDULED_UPDATE_TIMES:
+        if cur_hm >= (h, m):
+            chosen_hm = (h, m)
+
+    if chosen_hm is None:
+        chosen_dt = (now_kst - timedelta(days=1)).date()
+        chosen_hm = SCHEDULED_UPDATE_TIMES[-1]
+
+    dt_str = chosen_dt.strftime("%Y-%m-%d")
+    tm_str = f"{chosen_hm[0]:02d}:{chosen_hm[1]:02d}"
+    slot_key = f"{dt_str}_{tm_str}_{CACHE_SCHEMA_VER}"
+    slot_label = f"{dt_str} {tm_str} 기준"
+    return slot_key, slot_label
+
+
+def _http_get_bytes(url: str, timeout: int = 8, extra_headers: dict | None = None) -> bytes | None:
+    """공통 HTTP GET 바이트 요청 (오류 시 None 반환)"""
+    headers = dict(HTTP_HEADERS)
+    if extra_headers:
+        headers.update(extra_headers)
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.read()
+    except Exception:
+        return None
+
+
+def _http_get_json(url: str, timeout: int = 8, extra_headers: dict | None = None):
+    """공통 HTTP GET JSON 요청 (오류 시 None 반환)"""
+    raw = _http_get_bytes(url, timeout=timeout, extra_headers=extra_headers)
+    if not raw:
+        return None
+    try:
+        return json.loads(raw.decode("utf-8", errors="ignore"))
+    except Exception:
+        return None
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def get_server_outbound_ip() -> str:
+    """키움 REST API IP 등록 안내용 현재 서버 외부 IP 조회"""
+    for url in ("https://api.ipify.org?format=json", "https://ifconfig.me/ip"):
+        raw = _http_get_bytes(url, timeout=4)
+        if not raw:
+            continue
         txt = raw.decode("utf-8", errors="ignore").strip()
         if txt.startswith("{"):
             try:
