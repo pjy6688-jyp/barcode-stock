@@ -55,6 +55,7 @@ SIM_MAX_STOCKS = 30
 SIM_MIN_MARCAP_TRIL = 0.5      # 시가총액 5,000억 이상 (0.5조)
 SIM_MIN_TRADE_VAL_EOK = 50.0   # 하루 거래대금 50억 이상
 SCREENER_MIN_TRADE_VAL_EOK = 50.0  # 스크리너 최소 거래대금 50억 이상
+DEFAULT_BLOG_URL = "https://blog.naver.com/"  # 본인 블로그 주소로 변경 가능 (또는 Secrets의 BLOG_URL 사용)
 
 HTTP_HEADERS = {
     "User-Agent": (
@@ -214,6 +215,49 @@ st.markdown(
         color: #6b7280;
         font-weight: 600;
     }
+    .brand-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+        margin-bottom: 14px;
+        padding: 12px 18px;
+        background: linear-gradient(135deg, #ffffff 0%, #f8fafc 100%);
+        border: 1px solid #e5e8eb;
+        border-radius: 16px;
+        box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+    }
+    .brand-title {
+        font-size: 1.55rem;
+        font-weight: 900;
+        letter-spacing: -0.6px;
+        color: #111827;
+        margin: 0;
+        line-height: 1.2;
+    }
+    .brand-sub {
+        font-size: 0.84rem;
+        color: #6b7280;
+        font-weight: 600;
+        margin-top: 2px;
+    }
+    .blog-link-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        background: #111827;
+        color: #ffffff !important;
+        text-decoration: none !important;
+        font-size: 0.88rem;
+        font-weight: 700;
+        padding: 8px 15px;
+        border-radius: 999px;
+        transition: opacity 0.15s ease;
+    }
+    .blog-link-btn:hover {
+        opacity: 0.86;
+    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -234,62 +278,19 @@ def get_admin_password() -> str:
     return str(os.environ.get("ADMIN_PASSWORD", "")).strip()
 
 
-def get_refresh_slots() -> tuple[str, str]:
-    """
-    현재 한국시간(KST)을 기준으로 SCHEDULED_UPDATE_TIMES 중 가장 최근 경과 시각을 계산합니다.
-    예: 12:57 -> 12:00 기준, 15:20 -> 15:00 기준, 08:30 -> 전일 20:05 기준
-    """
-    now_kst = datetime.now(KST)
-    cur_hm = (now_kst.hour, now_kst.minute)
-    matched = None
-    for h, m in SCHEDULED_UPDATE_TIMES:
-        if cur_hm >= (h, m):
-            matched = (h, m)
-
-    if matched is not None:
-        slot_date = now_kst.strftime("%Y-%m-%d")
-        h, m = matched
-    else:
-        prev_day = now_kst - timedelta(days=1)
-        slot_date = prev_day.strftime("%Y-%m-%d")
-        h, m = SCHEDULED_UPDATE_TIMES[-1]
-
-    slot_key = f"{CACHE_SCHEMA_VER}_{slot_date}_{h:02d}{m:02d}"
-    slot_label = f"{slot_date} {h:02d}:{m:02d} 기준"
-    return slot_key, slot_label
-
-
-def _http_get_bytes(url: str, timeout: int = 8, extra_headers: dict | None = None) -> bytes | None:
-    headers = dict(HTTP_HEADERS)
-    if extra_headers:
-        headers.update(extra_headers)
-    req = urllib.request.Request(url, headers=headers)
+def get_blog_url() -> str:
+    """세션, Streamlit Secrets(BLOG_URL), 환경변수 순으로 블로그 주소를 반환합니다."""
+    custom = str(st.session_state.get("custom_blog_url", "")).strip()
+    if custom:
+        return custom
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return resp.read()
+        url = str(st.secrets.get("BLOG_URL", "")).strip()
+        if url:
+            return url
     except Exception:
-        return None
-
-
-def _http_get_json(url: str, timeout: int = 8, extra_headers: dict | None = None):
-    raw = _http_get_bytes(url, timeout=timeout, extra_headers=extra_headers)
-    if not raw:
-        return None
-    for enc in ("utf-8", "euc-kr", "cp949"):
-        try:
-            return json.loads(raw.decode(enc))
-        except Exception:
-            continue
-    return None
-
-
-@st.cache_data(ttl=3600, show_spinner=False)
-def get_server_outbound_ip() -> str:
-    """키움 REST API IP 등록 안내용 현재 서버 외부 IP 조회"""
-    for url in ("https://api.ipify.org?format=json", "https://ifconfig.me/ip"):
-        raw = _http_get_bytes(url, timeout=4)
-        if not raw:
-            continue
+        pass
+    env_url = str(os.environ.get("BLOG_URL", "")).strip()
+    return env_url if env_url else DEFAULT_BLOG_URL
         txt = raw.decode("utf-8", errors="ignore").strip()
         if txt.startswith("{"):
             try:
@@ -2043,8 +2044,45 @@ def search_historical_similar_shapes(
 
 
 # -----------------------------------------------------------------------------
-# 12. 상단 네비게이션 바 (이전 관리자 로그인 🔒 방식 유지)
+# 11. 세션 상태 초기화
 # -----------------------------------------------------------------------------
+if "view" not in st.session_state:
+    st.session_state["view"] = "시장 상황"
+if "is_unlocked" not in st.session_state:
+    st.session_state["is_unlocked"] = False
+if "chart_zoom_lock" not in st.session_state:
+    st.session_state["chart_zoom_lock"] = True
+if "scr_slider_lock" not in st.session_state:
+    st.session_state["scr_slider_lock"] = True
+if "shape_slider_lock" not in st.session_state:
+    st.session_state["shape_slider_lock"] = True
+if "kw_use_api" not in st.session_state:
+    st.session_state["kw_use_api"] = False
+if "research_memo" not in st.session_state:
+    st.session_state["research_memo"] = ""
+if "sim_journal" not in st.session_state:
+    st.session_state["sim_journal"] = load_sim_journal_file()
+
+
+# -----------------------------------------------------------------------------
+# 12. 상단 브랜드 타이틀(바코드 지그미니!!! · 블로그 링크) & 네비게이션 바
+# -----------------------------------------------------------------------------
+blog_href = get_blog_url()
+st.markdown(
+    f"""
+    <div class="brand-bar">
+        <div>
+            <div class="brand-title">📈 바코드 지그미니!!!</div>
+            <div class="brand-sub">KRX 시장 분석 · 400종목 패턴 스크리너 · 차트모양 검색기</div>
+        </div>
+        <a class="blog-link-btn" href="{blog_href}" target="_blank" rel="noopener noreferrer">
+            📝 블로그 바로가기 ↗
+        </a>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
 nav_cols = st.columns([1.2, 1.1, 1.0, 1.35, 1.25, 0.9, 0.85, 1.35])
 nav_items = [
     ("시장 상황", "시장 상황"),
@@ -2363,10 +2401,11 @@ elif st.session_state["view"] == "스크리너":
                 row = scored.iloc[sel_idx]
                 df_c = hist_map.get(str(row["코드"]))
                 if df_c is not None:
-                    t_extra = f" · {row['매수2국면유형']} ({row['매수발생일']} / {int(row['매수가격']):,}원)" if strat == "매수2국면" else ""
+                    price_txt = f"{int(row['현재가']):,}원 ({row['등락률(%)']:+.2f}%)"
+                    t_extra = f" · {row['매수2국면유형']} ({row['매수발생일']} / 매수가 {int(row['매수가격']):,}원)" if strat == "매수2국면" else ""
                     fig = build_stock_candle_chart(
                         df_c,
-                        title=f"{row['종목명']} ({row['코드']}) | RS {row['RS']} | 매칭 {row['매칭률(%)']}%{t_extra}",
+                        title=f"{row['종목명']} ({row['코드']}) | 현재가 {price_txt} | 일치율 {row['매칭률(%)']}% | RS {row['RS']}{t_extra}",
                         strategy=strat,
                         buy_date=str(row.get("매수발생일", "-")),
                         buy_price=int(row.get("매수가격", 0) or 0),
@@ -2381,11 +2420,12 @@ elif st.session_state["view"] == "스크리너":
                     df_c = hist_map.get(str(row["코드"]))
                     if df_c is None:
                         continue
+                    price_txt = f"{int(row['현재가']):,}원({row['등락률(%)']:+.1f}%)"
                     t_extra = f" · {row['매수2국면유형']}" if strat == "매수2국면" else ""
                     with cols_2[i % 2]:
                         fig = build_stock_candle_chart(
                             df_c,
-                            title=f"{i+1}. {row['종목명']} ({row['코드']}) · RS {row['RS']}{t_extra}",
+                            title=f"{i+1}. {row['종목명']} | 현재가 {price_txt} | 일치율 {row['매칭률(%)']}% · RS {row['RS']}{t_extra}",
                             strategy=strat,
                             buy_date=str(row.get("매수발생일", "-")),
                             buy_price=int(row.get("매수가격", 0) or 0),
@@ -2956,6 +2996,16 @@ elif st.session_state["view"] == "연구":
 
         # --- TAB 3: 연구 메모 & 캐시 관리 ---
         with tab_memo:
+            st.markdown("##### 🔗 상단 블로그 바로가기 주소 설정")
+            b_col1, b_col2 = st.columns([3.0, 1.0])
+            with b_col1:
+                blog_in = st.text_input("블로그 URL", value=get_blog_url(), placeholder="https://blog.naver.com/내아이디", label_visibility="collapsed")
+            with b_col2:
+                if st.button("💾 블로그 주소 적용", use_container_width=True):
+                    st.session_state["custom_blog_url"] = blog_in.strip()
+                    st.success("블로그 주소가 적용되었습니다. (영구 저장은 Secrets에 BLOG_URL 등록)")
+                    st.rerun()
+
             st.markdown("##### 📝 나만의 시장 복기 & 매매 원칙 메모")
             memo_val = st.text_area("메모 내용", value=st.session_state["research_memo"], height=160, label_visibility="collapsed")
             st.session_state["research_memo"] = memo_val
