@@ -1,11 +1,41 @@
-# ... existing code ...
+# =============================================================================
+# 바코드 지그미니!! | KRX 시장분석 · 400종목 스크리너 · 매수2국면 · 모의 매매일지
+# =============================================================================
 import io
 import json
+import math
 import os
 import re
 import time
+import urllib.parse
 import urllib.request
-# ... existing code ...
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timedelta, timezone
+
+import numpy as np
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
+from plotly.subplots import make_subplots
+
+try:
+    import FinanceDataReader as fdr
+except Exception:
+    fdr = None
+
+# -----------------------------------------------------------------------------
+# 1. 기본 설정 및 상수
+# -----------------------------------------------------------------------------
+st.set_page_config(
+    page_title="바코드 지그미니!!",
+    page_icon="📈",
+    layout="wide",
+    initial_sidebar_state="collapsed",
+)
+
+KST = timezone(timedelta(hours=9))
+
+# 매일 한국시간(KST) 지정 6개 시각 자동 갱신 스케줄
 SCHEDULED_UPDATE_TIMES = [
     (9, 10),
     (12, 0),
@@ -14,7 +44,7 @@ SCHEDULED_UPDATE_TIMES = [
     (18, 0),
     (20, 5),
 ]
-CACHE_SCHEMA_VER = "v3_buy2_signal"
+CACHE_SCHEMA_VER = "v4_full_restore"
 
 # 매수2국면 모의 매매일지 상수
 SIM_JOURNAL_FILE = "buy2_sim_journal.json"
@@ -25,7 +55,1508 @@ SIM_MAX_STOCKS = 30
 SIM_MIN_MARCAP_TRIL = 0.5      # 시가총액 5,000억 이상 (0.5조)
 SIM_MIN_TRADE_VAL_EOK = 100.0  # 하루 거래대금 100억 이상
 
+HTTP_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/125.0.0.0 Safari/537.36"
+    ),
+    "Referer": "https://finance.naver.com/",
+}
 
+# 최후 비상 대체 종목(네트워크 전면 장애 시에만 사용)
+FALLBACK_STOCKS = [
+    ("005930", "삼성전자", "KOSPI", 350.0),
+    ("000660", "SK하이닉스", "KOSPI", 140.0),
+    ("373220", "LG에너지솔루션", "KOSPI", 85.0),
+    ("207940", "삼성바이오로직스", "KOSPI", 70.0),
+    ("005380", "현대차", "KOSPI", 50.0),
+    ("000270", "기아", "KOSPI", 40.0),
+    ("068270", "셀트리온", "KOSPI", 38.0),
+    ("105560", "KB금융", "KOSPI", 35.0),
+    ("035420", "NAVER", "KOSPI", 32.0),
+    ("012450", "한화에어로스페이스", "KOSPI", 30.0),
+    ("055550", "신한지주", "KOSPI", 26.0),
+    ("005490", "POSCO홀딩스", "KOSPI", 25.0),
+    ("028260", "삼성물산", "KOSPI", 24.0),
+    ("012330", "현대모비스", "KOSPI", 23.0),
+    ("035720", "카카오", "KOSPI", 18.0),
+    ("329180", "HD현대중공업", "KOSPI", 22.0),
+    ("267260", "HD현대일렉트릭", "KOSPI", 14.0),
+    ("064350", "현대로템", "KOSPI", 10.0),
+    ("003230", "삼양식품", "KOSPI", 6.5),
+    ("298040", "효성중공업", "KOSPI", 5.5),
+    ("196170", "알테오젠", "KOSDAQ", 18.0),
+    ("247540", "에코프로비엠", "KOSDAQ", 12.0),
+    ("086520", "에코프로", "KOSDAQ", 8.0),
+    ("028300", "HLB", "KOSDAQ", 9.0),
+    ("277810", "레인보우로보틱스", "KOSDAQ", 6.0),
+    ("141080", "리가켐바이오", "KOSDAQ", 4.5),
+    ("214150", "클래시스", "KOSDAQ", 3.5),
+    ("087010", "펩트론", "KOSDAQ", 3.2),
+    ("058470", "리노공업", "KOSDAQ", 3.0),
+    ("214450", "파마리서치", "KOSDAQ", 2.8),
+]
+
+
+# -----------------------------------------------------------------------------
+# 2. CSS 스타일 주입
+# -----------------------------------------------------------------------------
+st.markdown(
+    """
+    <style>
+    .block-container {
+        padding-top: 1.2rem;
+        padding-bottom: 2.5rem;
+        max-width: 1280px;
+    }
+    .mkt-card {
+        background: #ffffff;
+        border: 1px solid #e5e8eb;
+        border-radius: 18px;
+        padding: 20px 22px;
+        box-shadow: 0 2px 12px rgba(15, 23, 42, 0.05);
+        color: #191f28;
+        margin-bottom: 12px;
+    }
+    .mkt-card-top {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 10px;
+        margin-bottom: 8px;
+    }
+    .mkt-title {
+        font-size: 1.12rem;
+        font-weight: 800;
+        color: #191f28;
+    }
+    .mkt-badge-up {
+        background: #e11d48;
+        color: #ffffff;
+        font-size: 0.82rem;
+        font-weight: 800;
+        padding: 4px 12px;
+        border-radius: 999px;
+    }
+    .mkt-badge-down {
+        background: #d92d20;
+        color: #ffffff;
+        font-size: 0.82rem;
+        font-weight: 800;
+        padding: 4px 12px;
+        border-radius: 999px;
+    }
+    .mkt-badge-neutral {
+        background: #64748b;
+        color: #ffffff;
+        font-size: 0.82rem;
+        font-weight: 800;
+        padding: 4px 12px;
+        border-radius: 999px;
+    }
+    .mkt-price-row {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+        margin-bottom: 8px;
+    }
+    .mkt-price {
+        font-size: 2.0rem;
+        font-weight: 900;
+        letter-spacing: -0.5px;
+        color: #111827;
+        font-variant-numeric: tabular-nums;
+    }
+    .mkt-chg-up {
+        font-size: 1.15rem;
+        font-weight: 800;
+        color: #e11d48;
+        margin-left: 8px;
+    }
+    .mkt-chg-down {
+        font-size: 1.15rem;
+        font-weight: 800;
+        color: #2563eb;
+        margin-left: 8px;
+    }
+    .mkt-sub {
+        font-size: 0.9rem;
+        color: #4b5563;
+        margin-bottom: 10px;
+    }
+    .mkt-pill {
+        display: inline-block;
+        background: #f3f4f6;
+        color: #374151;
+        font-size: 0.84rem;
+        font-weight: 600;
+        padding: 6px 14px;
+        border-radius: 999px;
+    }
+    .sec-head {
+        display: flex;
+        align-items: baseline;
+        gap: 10px;
+        margin: 8px 0 12px 0;
+        flex-wrap: wrap;
+    }
+    .sec-title {
+        font-size: 1.45rem;
+        font-weight: 900;
+        letter-spacing: -0.4px;
+    }
+    .sec-sub {
+        font-size: 0.92rem;
+        color: #6b7280;
+        font-weight: 600;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+
+# -----------------------------------------------------------------------------
+# 3. 비밀번호 · 시간 스케줄 · HTTP 유틸리티
+# -----------------------------------------------------------------------------
+def get_admin_password() -> str:
+    """Streamlit Secrets 또는 환경변수에서 별도 관리자 비밀번호를 가져옵니다. (초기 비밀번호 없음)"""
+    try:
+        pw = str(st.secrets.get("ADMIN_PASSWORD", "")).strip()
+        if pw:
+            return pw
+    except Exception:
+        pass
+    return str(os.environ.get("ADMIN_PASSWORD", "")).strip()
+
+
+def get_refresh_slots() -> tuple[str, str]:
+    """
+    현재 한국시간(KST)을 기준으로 SCHEDULED_UPDATE_TIMES 중 가장 최근 경과 시각을 계산합니다.
+    예: 12:57 -> 12:00 기준, 15:20 -> 15:00 기준, 08:30 -> 전일 20:05 기준
+    """
+    now_kst = datetime.now(KST)
+    cur_hm = (now_kst.hour, now_kst.minute)
+    matched = None
+    for h, m in SCHEDULED_UPDATE_TIMES:
+        if cur_hm >= (h, m):
+            matched = (h, m)
+
+    if matched is not None:
+        slot_date = now_kst.strftime("%Y-%m-%d")
+        h, m = matched
+    else:
+        prev_day = now_kst - timedelta(days=1)
+        slot_date = prev_day.strftime("%Y-%m-%d")
+        h, m = SCHEDULED_UPDATE_TIMES[-1]
+
+    slot_key = f"{CACHE_SCHEMA_VER}_{slot_date}_{h:02d}{m:02d}"
+    slot_label = f"{slot_date} {h:02d}:{m:02d} 기준"
+    return slot_key, slot_label
+
+
+def _http_get_bytes(url: str, timeout: int = 8, extra_headers: dict | None = None) -> bytes | None:
+    headers = dict(HTTP_HEADERS)
+    if extra_headers:
+        headers.update(extra_headers)
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.read()
+    except Exception:
+        return None
+
+
+def _http_get_json(url: str, timeout: int = 8, extra_headers: dict | None = None):
+    raw = _http_get_bytes(url, timeout=timeout, extra_headers=extra_headers)
+    if not raw:
+        return None
+    for enc in ("utf-8", "euc-kr", "cp949"):
+        try:
+            return json.loads(raw.decode(enc))
+        except Exception:
+            continue
+    return None
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def get_server_outbound_ip() -> str:
+    """키움 REST API IP 등록 안내용 현재 서버 외부 IP 조회"""
+    for url in ("https://api.ipify.org?format=json", "https://ifconfig.me/ip"):
+        raw = _http_get_bytes(url, timeout=4)
+        if not raw:
+            continue
+        txt = raw.decode("utf-8", errors="ignore").strip()
+        if txt.startswith("{"):
+            try:
+                return str(json.loads(txt).get("ip", "확인 불가"))
+            except Exception:
+                pass
+        elif re.match(r"^\d{1,3}(\.\d{1,3}){3}$", txt):
+            return txt
+    return "확인 불가"
+
+
+# -----------------------------------------------------------------------------
+# 4. 키움증권 공식 REST API 연동 (api.kiwoom.com / mockapi.kiwoom.com)
+# -----------------------------------------------------------------------------
+def _clean_kiwoom_num(val) -> float:
+    if val is None:
+        return 0.0
+    s = re.sub(r"[^0-9.\-]", "", str(val))
+    try:
+        return abs(float(s)) if s else 0.0
+    except Exception:
+        return 0.0
+
+
+def get_kiwoom_config() -> tuple[str, str, str]:
+    """세션 또는 Streamlit Secrets에서 키움 REST API 설정을 읽습니다."""
+    app_key = st.session_state.get("kw_appkey", "")
+    sec_key = st.session_state.get("kw_secretkey", "")
+    env = st.session_state.get("kw_env", "")
+    try:
+        if not app_key:
+            app_key = str(st.secrets.get("KIWOOM_APP_KEY", "")).strip()
+        if not sec_key:
+            sec_key = str(st.secrets.get("KIWOOM_SECRET_KEY", "")).strip()
+        if not env:
+            env = str(st.secrets.get("KIWOOM_ENV", "mock")).strip().lower()
+    except Exception:
+        pass
+    if env not in ("mock", "real"):
+        env = "mock"
+    return app_key, sec_key, env
+
+
+def _kiwoom_base_url(env: str) -> str:
+    return "https://api.kiwoom.com" if env == "real" else "https://mockapi.kiwoom.com"
+
+
+@st.cache_data(ttl=43200, show_spinner=False)
+def kiwoom_issue_token(app_key: str, secret_key: str, env: str = "mock") -> tuple[str | None, str]:
+    """키움 REST API OAuth2 접근 토큰(au10001)을 발급받습니다."""
+    if not app_key or not secret_key:
+        return None, "AppKey와 SecretKey를 입력해 주세요."
+    url = f"{_kiwoom_base_url(env)}/oauth2/token"
+    payload = json.dumps({
+        "grant_type": "client_credentials",
+        "appkey": app_key,
+        "secretkey": secret_key,
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        headers={"Content-Type": "application/json;charset=UTF-8"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        token = data.get("token") or data.get("access_token")
+        if token:
+            return str(token), ""
+        return None, f"토큰 발급 실패: {data.get('return_msg', data)}"
+    except Exception as exc:
+        return None, f"키움 API 연결 오류: {exc}"
+
+
+def kiwoom_fetch_stock_info(code: str, token: str, env: str = "mock") -> tuple[dict | None, str]:
+    """키움 REST API 주식기본정보요청(ka10001)"""
+    url = f"{_kiwoom_base_url(env)}/api/dostk/stkinfo"
+    payload = json.dumps({"stk_cd": code}).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        headers={
+            "Content-Type": "application/json;charset=UTF-8",
+            "authorization": f"Bearer {token}",
+            "api-id": "ka10001",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if str(data.get("return_code", "0")) == "0":
+            return data, ""
+        return None, str(data.get("return_msg", "조회 실패"))
+    except Exception as exc:
+        return None, str(exc)
+
+
+def kiwoom_fetch_daily_chart(code: str, token: str, env: str = "mock") -> pd.DataFrame | None:
+    """키움 REST API 주식일봉차트조회(ka10081)"""
+    if not token:
+        return None
+    url = f"{_kiwoom_base_url(env)}/api/dostk/chart"
+    base_dt = datetime.now(KST).strftime("%Y%m%d")
+    payload = json.dumps({
+        "stk_cd": code,
+        "base_dt": base_dt,
+        "upd_stkpc_tp": "1",
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        headers={
+            "Content-Type": "application/json;charset=UTF-8",
+            "authorization": f"Bearer {token}",
+            "api-id": "ka10081",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        rows = data.get("stk_dt_pole_chart_qry") or data.get("output") or []
+        if not rows:
+            return None
+        parsed = []
+        for r in rows:
+            dt_s = str(r.get("dt", "")).strip()
+            if len(dt_s) != 8:
+                continue
+            parsed.append({
+                "Date": pd.to_datetime(dt_s, format="%Y%m%d"),
+                "Open": _clean_kiwoom_num(r.get("open_pric")),
+                "High": _clean_kiwoom_num(r.get("high_pric")),
+                "Low": _clean_kiwoom_num(r.get("low_pric")),
+                "Close": _clean_kiwoom_num(r.get("cur_prc")),
+                "Volume": _clean_kiwoom_num(r.get("trde_qty")),
+            })
+        if not parsed:
+            return None
+        df = pd.DataFrame(parsed).drop_duplicates(subset=["Date"]).set_index("Date").sort_index()
+        return df[df["Close"] > 0]
+    except Exception:
+        return None
+
+
+# -----------------------------------------------------------------------------
+# 5. 실시간 지수 · 분봉 차트 · 선물 데이터 수집
+# -----------------------------------------------------------------------------
+def _parse_float(val, default: float = 0.0) -> float:
+    if val is None:
+        return default
+    s = re.sub(r"[^0-9.\-]", "", str(val))
+    try:
+        return float(s) if s not in ("", "-", ".") else default
+    except Exception:
+        return default
+
+
+def _fetch_realtime_kr_index(index_code: str) -> dict | None:
+    """
+    4중 안전망으로 코스피(KOSPI) / 코스닥(KOSDAQ) 실시간 지수를 수집합니다.
+    1) 네이버 Polling API -> 2) 네이버 PC 지수 페이지 -> 3) 네이버 모바일 API -> 4) Yahoo Finance
+    """
+    now_kst = datetime.now(KST)
+    today_str = now_kst.strftime("%Y-%m-%d")
+
+    # 1) 네이버 실시간 Polling API
+    try:
+        poll_url = f"https://polling.finance.naver.com/api/realtime?query=SERVICE_INDEX:{index_code}"
+        j = _http_get_json(poll_url, timeout=6)
+        if j and "result" in j:
+            areas = j["result"].get("areas", [])
+            if areas and areas[0].get("datas"):
+                d = areas[0]["datas"][0]
+                nv = _parse_float(d.get("nv"))
+                if nv > 10000:
+                    nv = nv / 100.0
+                if nv > 100:
+                    ov = _parse_float(d.get("ov"), nv)
+                    hv = _parse_float(d.get("hv"), nv)
+                    lv = _parse_float(d.get("lv"), nv)
+                    if ov > 10000:
+                        ov /= 100.0
+                    if hv > 10000:
+                        hv /= 100.0
+                    if lv > 10000:
+                        lv /= 100.0
+                    aq = _parse_float(d.get("aq"), 0.0)
+                    return {
+                        "date": today_str,
+                        "open": ov or nv,
+                        "high": max(hv or nv, nv),
+                        "low": min(lv or nv, nv),
+                        "close": nv,
+                        "volume": aq,
+                    }
+    except Exception:
+        pass
+
+    # 2) 네이버 PC 지수 페이지
+    try:
+        pc_url = f"https://finance.naver.com/sise/sise_index.naver?code={index_code}"
+        raw = _http_get_bytes(pc_url, timeout=6)
+        if raw:
+            html = raw.decode("euc-kr", errors="ignore")
+            m = re.search(r'id="now_value"[^>]*>([0-9,\.]+)<', html)
+            if m:
+                nv = _parse_float(m.group(1))
+                if nv > 100:
+                    return {
+                        "date": today_str,
+                        "open": nv,
+                        "high": nv,
+                        "low": nv,
+                        "close": nv,
+                        "volume": 0.0,
+                    }
+    except Exception:
+        pass
+
+    # 3) 네이버 모바일 basic API
+    try:
+        mob_url = f"https://m.stock.naver.com/api/index/{index_code}/basic"
+        j = _http_get_json(mob_url, timeout=6)
+        if j and j.get("closePrice"):
+            nv = _parse_float(j.get("closePrice"))
+            local_dt = str(j.get("localTradedAt", "")).strip()[:10]
+            if nv > 100:
+                return {
+                    "date": local_dt if len(local_dt) == 10 else today_str,
+                    "open": nv,
+                    "high": nv,
+                    "low": nv,
+                    "close": nv,
+                    "volume": 0.0,
+                }
+    except Exception:
+        pass
+
+    # 4) Yahoo Finance
+    try:
+        y_sym = "%5EKS11" if index_code == "KOSPI" else "%5EKQ11"
+        y_url = f"https://query1.finance.yahoo.com/v8/finance/chart/{y_sym}?range=5d&interval=1d"
+        j = _http_get_json(y_url, timeout=6)
+        res = (j or {}).get("chart", {}).get("result", [None])[0]
+        if res:
+            meta = res.get("meta", {})
+            nv = _parse_float(meta.get("regularMarketPrice"))
+            ts = meta.get("regularMarketTime")
+            if nv > 100:
+                dt_str = (
+                    datetime.fromtimestamp(ts, tz=KST).strftime("%Y-%m-%d")
+                    if ts
+                    else today_str
+                )
+                return {
+                    "date": dt_str,
+                    "open": _parse_float(meta.get("regularMarketDayOpen"), nv) or nv,
+                    "high": _parse_float(meta.get("regularMarketDayHigh"), nv) or nv,
+                    "low": _parse_float(meta.get("regularMarketDayLow"), nv) or nv,
+                    "close": nv,
+                    "volume": _parse_float(meta.get("regularMarketVolume"), 0.0),
+                }
+    except Exception:
+        pass
+
+    return None
+
+
+def _fetch_yahoo_daily(symbol: str, days: int = 420) -> pd.DataFrame | None:
+    """Yahoo Finance 일봉 백업 수집"""
+    y_range = "2y" if days > 260 else "1y"
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(symbol)}?range={y_range}&interval=1d"
+    j = _http_get_json(url, timeout=8)
+    res = (j or {}).get("chart", {}).get("result", [None])[0]
+    if not res:
+        return None
+    ts = res.get("timestamp") or []
+    q = (res.get("indicators", {}).get("quote") or [{}])[0]
+    opens = q.get("open") or []
+    highs = q.get("high") or []
+    lows = q.get("low") or []
+    closes = q.get("close") or []
+    vols = q.get("volume") or []
+    rows = []
+    for i, t in enumerate(ts):
+        c = closes[i] if i < len(closes) else None
+        if c is None or (isinstance(c, float) and math.isnan(c)) or c <= 0:
+            continue
+        dt = pd.Timestamp(datetime.fromtimestamp(t, tz=KST).strftime("%Y-%m-%d"))
+        o = opens[i] if i < len(opens) and opens[i] else c
+        h = highs[i] if i < len(highs) and highs[i] else c
+        l = lows[i] if i < len(lows) and lows[i] else c
+        v = vols[i] if i < len(vols) and vols[i] else 0.0
+        rows.append({"Date": dt, "Open": float(o), "High": float(h), "Low": float(l), "Close": float(c), "Volume": float(v)})
+    if not rows:
+        return None
+    return pd.DataFrame(rows).drop_duplicates(subset=["Date"]).set_index("Date").sort_index()
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def load_index_data(refresh_slot: str) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """코스피/코스닥 일봉 + 오전 9시 10분 이후 실시간 지수 병합"""
+    start_dt = (datetime.now(KST) - timedelta(days=520)).strftime("%Y-%m-%d")
+
+    def _load_one(fdr_sym: str, naver_code: str, yahoo_sym: str) -> pd.DataFrame:
+        df = pd.DataFrame()
+        if fdr is not None:
+            try:
+                df = fdr.DataReader(fdr_sym, start_dt)
+            except Exception:
+                df = pd.DataFrame()
+        if df is None or df.empty:
+            ydf = _fetch_yahoo_daily(yahoo_sym, days=420)
+            if ydf is not None:
+                df = ydf
+
+        if df is None or df.empty:
+            return pd.DataFrame(columns=["Open", "High", "Low", "Close", "Volume"])
+
+        df = df[["Open", "High", "Low", "Close", "Volume"]].copy()
+        df.index = pd.to_datetime(df.index).tz_localize(None)
+        df = df.dropna(subset=["Close"]).sort_index()
+
+        # 평일 오전 9시 10분 이후 실시간 지수 병합
+        now_kst = datetime.now(KST)
+        if now_kst.weekday() < 5 and (now_kst.hour, now_kst.minute) >= (9, 10):
+            rt = _fetch_realtime_kr_index(naver_code)
+            if rt and rt["close"] > 0:
+                rt_ts = pd.Timestamp(rt["date"])
+                if rt_ts >= df.index[-1]:
+                    df.loc[rt_ts, "Open"] = rt["open"]
+                    df.loc[rt_ts, "High"] = rt["high"]
+                    df.loc[rt_ts, "Low"] = rt["low"]
+                    df.loc[rt_ts, "Close"] = rt["close"]
+                    if rt["volume"] > 0:
+                        df.loc[rt_ts, "Volume"] = rt["volume"]
+                    elif pd.isna(df.loc[rt_ts, "Volume"]):
+                        df.loc[rt_ts, "Volume"] = float(df["Volume"].iloc[-2]) if len(df) > 1 else 0.0
+                    df = df.sort_index()
+        return df
+
+    ks = _load_one("KS11", "KOSPI", "^KS11")
+    kq = _load_one("KQ11", "KOSDAQ", "^KQ11")
+    return ks, kq
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def load_intraday_index_data(index_code: str, refresh_slot: str) -> tuple[list[float], float]:
+    """오늘의 코스피/코스닥 장중 분봉 데이터와 전일 종가를 가져옵니다."""
+    # 1) Yahoo Finance 5분봉
+    try:
+        y_sym = "%5EKS11" if index_code == "KOSPI" else "%5EKQ11"
+        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{y_sym}?range=1d&interval=5m"
+        j = _http_get_json(url, timeout=6)
+        res = (j or {}).get("chart", {}).get("result", [None])[0]
+        if res:
+            meta = res.get("meta", {})
+            prev_c = _parse_float(meta.get("chartPreviousClose") or meta.get("previousClose"))
+            closes = (res.get("indicators", {}).get("quote") or [{}])[0].get("close") or []
+            pts = [float(x) for x in closes if x is not None and not (isinstance(x, float) and math.isnan(x)) and x > 0]
+            if len(pts) >= 3 and prev_c > 0:
+                return pts, prev_c
+    except Exception:
+        pass
+
+    # 2) 네이버 모바일 분봉 차트 API
+    try:
+        url = f"https://api.stock.naver.com/chart/domestic/index/{index_code}/day?startDateTime=202001010000&endDateTime=209912312359"
+        j = _http_get_json(url, timeout=6)
+        if isinstance(j, list) and len(j) >= 3:
+            pts = [_parse_float(x.get("currentPrice")) for x in j if _parse_float(x.get("currentPrice")) > 0]
+            if len(pts) >= 3:
+                return pts, pts[0]
+    except Exception:
+        pass
+
+    return [], 0.0
+
+
+def build_intraday_sparkline_svg(prices: list[float], prev_close: float, width: int = 150, height: int = 44) -> str:
+    """전일 종가 점선 기준선 위는 빨강, 아래는 파랑으로 표시하는 오늘의 분봉 미니 SVG 차트"""
+    if not prices or len(prices) < 2:
+        return ""
+    ref = prev_close if prev_close > 0 else prices[0]
+    mn = min(min(prices), ref)
+    mx = max(max(prices), ref)
+    span = max(mx - mn, ref * 0.002, 1e-6)
+    pad_x, pad_y = 4, 4
+    w_in = width - pad_x * 2
+    h_in = height - pad_y * 2
+
+    def to_xy(i: int, val: float) -> tuple[float, float]:
+        x = pad_x + (i / max(1, len(prices) - 1)) * w_in
+        y = pad_y + (1.0 - (val - mn) / span) * h_in
+        return x, y
+
+    ref_y = pad_y + (1.0 - (ref - mn) / span) * h_in
+    pts_str = " ".join(f"{to_xy(i, v)[0]:.1f},{to_xy(i, v)[1]:.1f}" for i, v in enumerate(prices))
+    last_up = prices[-1] >= ref
+    uid = f"sp_{abs(hash((round(ref, 2), round(prices[-1], 2), len(prices)))) % 999999}"
+
+    return (
+        f'<svg width="{width}" height="{height}" viewBox="0 0 {width} {height}" style="overflow:visible;">'
+        f'<defs>'
+        f'<clipPath id="{uid}_up"><rect x="0" y="0" width="{width}" height="{ref_y:.1f}"/></clipPath>'
+        f'<clipPath id="{uid}_dn"><rect x="0" y="{ref_y:.1f}" width="{width}" height="{max(0.0, height - ref_y):.1f}"/></clipPath>'
+        f'</defs>'
+        f'<line x1="{pad_x}" y1="{ref_y:.1f}" x2="{width - pad_x}" y2="{ref_y:.1f}" '
+        f'stroke="#cbd5e1" stroke-width="1" stroke-dasharray="2,2"/>'
+        f'<polyline fill="none" stroke="#e11d48" stroke-width="2" points="{pts_str}" clip-path="url(#{uid}_up)"/>'
+        f'<polyline fill="none" stroke="#2563eb" stroke-width="2" points="{pts_str}" clip-path="url(#{uid}_dn)"/>'
+        f'<circle cx="{to_xy(len(prices)-1, prices[-1])[0]:.1f}" cy="{to_xy(len(prices)-1, prices[-1])[1]:.1f}" '
+        f'r="2.6" fill="{"#e11d48" if last_up else "#2563eb"}"/>'
+        f'</svg>'
+    )
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def load_futures_data(refresh_slot: str) -> dict:
+    """코스피200 선물 · 코스닥150 선물 실시간 시세 수집"""
+    result = {
+        "kospi200": {"name": "코스피200 선물", "price": 0.0, "diff": 0.0, "pct": 0.0, "status": "연동 대기"},
+        "kosdaq150": {"name": "코스닥150 선물", "price": 0.0, "diff": 0.0, "pct": 0.0, "status": "연동 대기"},
+    }
+    # 네이버 금융 선물 페이지 파싱 시도
+    try:
+        raw = _http_get_bytes("https://finance.naver.com/sise/sise_index.naver?code=KPI200", timeout=5)
+        if raw:
+            html = raw.decode("euc-kr", errors="ignore")
+            m = re.search(r'id="now_value"[^>]*>([0-9,\.]+)<', html)
+            if m:
+                val = _parse_float(m.group(1))
+                if val > 10:
+                    result["kospi200"]["price"] = val
+                    result["kospi200"]["status"] = "실시간 연동"
+    except Exception:
+        pass
+
+    try:
+        raw = _http_get_bytes("https://finance.naver.com/sise/sise_index.naver?code=KQ150", timeout=5)
+        if raw:
+            html = raw.decode("euc-kr", errors="ignore")
+            m = re.search(r'id="now_value"[^>]*>([0-9,\.]+)<', html)
+            if m:
+                val = _parse_float(m.group(1))
+                if val > 10:
+                    result["kosdaq150"]["price"] = val
+                    result["kosdaq150"]["status"] = "실시간 연동"
+    except Exception:
+        pass
+
+    return result
+
+
+# -----------------------------------------------------------------------------
+# 6. 코스피 200 + 코스닥 200 (총 400종목) 수집 및 분석 엔진
+# -----------------------------------------------------------------------------
+EXCLUDE_NAME_PATTERNS = (
+    "ETF", "ETN", "스팩", "SPAC", "리츠", "REIT", "인버스", "레버리지",
+    "KODEX", "TIGER", "KBSTAR", "RISE", "ACE", "SOL", "HANARO", "PLUS",
+    "ARIRANG", "KOSEF", "TIMEFOLIO", "WOORI", "KIWOOM", "BNK", "1Q",
+)
+
+
+def _is_valid_common_stock(code: str, name: str) -> bool:
+    code = str(code).strip()
+    name = str(name).strip()
+    if len(code) != 6 or not code.isdigit():
+        return False
+    if not name:
+        return False
+    # 우선주 제외 (예: 삼성전자우, 현대차2우B 등)
+    if re.search(r"(우|우B|우C|\d우|\d우B)$", name):
+        return False
+    upper_nm = name.upper()
+    for kw in EXCLUDE_NAME_PATTERNS:
+        if kw in upper_nm:
+            return False
+    return True
+
+
+def _fetch_naver_mobile_top_market(market: str, limit: int = 200) -> list[tuple[str, str, str, float]]:
+    """1순위: 네이버 모바일 시가총액 JSON API (pageSize=100)"""
+    out = []
+    seen = set()
+    for page in range(1, 7):
+        url = f"https://m.stock.naver.com/api/stocks/marketValue/{market}?page={page}&pageSize=100"
+        j = None
+        for _ in range(2):
+            j = _http_get_json(url, timeout=8)
+            if j and j.get("stocks"):
+                break
+            time.sleep(0.08)
+        if not j or not j.get("stocks"):
+            break
+        for item in j["stocks"]:
+            code = str(item.get("itemCode", "")).strip()
+            name = str(item.get("stockName", "")).strip()
+            if code in seen or not _is_valid_common_stock(code, name):
+                continue
+            mc_eok = _parse_float(item.get("marketValue"), 0.0)
+            mc_tril = round(mc_eok / 10000.0, 2)
+            out.append((code, name, market, mc_tril))
+            seen.add(code)
+            if len(out) >= limit:
+                return out
+        time.sleep(0.04)
+    return out
+
+
+def _fetch_naver_pc_top_market(market: str, limit: int = 200) -> list[tuple[str, str, str, float]]:
+    """2순위: 네이버 PC 시가총액 순위 HTML 파서"""
+    sosok = "0" if market == "KOSPI" else "1"
+    out = []
+    seen = set()
+    for page in range(1, 15):
+        url = f"https://finance.naver.com/sise/sise_market_sum.naver?sosok={sosok}&page={page}"
+        raw = None
+        for _ in range(2):
+            raw = _http_get_bytes(url, timeout=8)
+            if raw:
+                break
+            time.sleep(0.08)
+        if not raw:
+            continue
+        html = raw.decode("euc-kr", errors="ignore")
+        rows = re.findall(r"<tr[^>]*onMouseOver=.*?</tr>", html, flags=re.S | re.I)
+        for tr in rows:
+            m_link = re.search(r'code=(\d{6})[^>]*class="tltle"[^>]*>([^<]+)<', tr)
+            if not m_link:
+                m_link = re.search(r'href="/item/main\.naver\?code=(\d{6})"[^>]*>([^<]+)<', tr)
+            if not m_link:
+                continue
+            code = m_link.group(1).strip()
+            name = m_link.group(2).strip()
+            if code in seen or not _is_valid_common_stock(code, name):
+                continue
+            nums = re.findall(r'<td[^>]*class="number"[^>]*>([^<]*)</td>', tr)
+            mc_eok = _parse_float(nums[4], 0.0) if len(nums) >= 5 else 0.0
+            mc_tril = round(mc_eok / 10000.0, 2)
+            out.append((code, name, market, mc_tril))
+            seen.add(code)
+            if len(out) >= limit:
+                return out
+        time.sleep(0.05)
+    return out
+
+
+def _fetch_daum_top_market(market: str, limit: int = 200) -> list[tuple[str, str, str, float]]:
+    """3순위: 다음 금융 시가총액 API"""
+    out = []
+    seen = set()
+    for page in range(1, 12):
+        url = f"https://finance.daum.net/api/trend/market_capitalization?page={page}&perPage=30&fieldName=marketCap&order=desc&market={market}&pagination=true"
+        j = _http_get_json(url, timeout=6, extra_headers={"Referer": "https://finance.daum.net/domestic/market_cap"})
+        items = (j or {}).get("data") or []
+        if not items:
+            break
+        for it in items:
+            raw_code = str(it.get("symbolCode", "")).replace("A", "").strip()
+            name = str(it.get("name", "")).strip()
+            if raw_code in seen or not _is_valid_common_stock(raw_code, name):
+                continue
+            mc_won = _parse_float(it.get("marketCap"), 0.0)
+            mc_tril = round(mc_won / 1e12, 2)
+            out.append((raw_code, name, market, mc_tril))
+            seen.add(raw_code)
+            if len(out) >= limit:
+                return out
+        time.sleep(0.04)
+    return out
+
+
+def _fetch_fdr_top_market(market: str, limit: int = 200) -> list[tuple[str, str, str, float]]:
+    """4순위: FinanceDataReader KRX 상장 목록"""
+    if fdr is None:
+        return []
+    try:
+        df = fdr.StockListing(market)
+        if df is None or df.empty:
+            return []
+        if "Marcap" in df.columns:
+            df = df.sort_values(by="Marcap", ascending=False)
+        out = []
+        for _, r in df.iterrows():
+            code = str(r.get("Code", "")).strip()
+            name = str(r.get("Name", "")).strip()
+            if not _is_valid_common_stock(code, name):
+                continue
+            mc_tril = round(_parse_float(r.get("Marcap"), 0.0) / 1e12, 2)
+            out.append((code, name, market, mc_tril))
+            if len(out) >= limit:
+                return out
+        return out
+    except Exception:
+        return []
+
+
+def get_top400_krx_universe() -> list[tuple[str, str, str, float]]:
+    """코스피 상위 200 + 코스닥 상위 200 = 총 400 보통주 목록을 독립적으로 수집합니다."""
+    def _get_one_market(market: str) -> list[tuple[str, str, str, float]]:
+        for fn in (
+            _fetch_naver_mobile_top_market,
+            _fetch_naver_pc_top_market,
+            _fetch_daum_top_market,
+            _fetch_fdr_top_market,
+        ):
+            try:
+                res = fn(market, limit=200)
+                if len(res) >= 150:
+                    return res[:200]
+            except Exception:
+                continue
+        return []
+
+    ks_list = _get_one_market("KOSPI")
+    kq_list = _get_one_market("KOSDAQ")
+    combined = ks_list + kq_list
+    if len(combined) >= 200:
+        return combined
+    return FALLBACK_STOCKS
+
+
+def _fetch_single_stock_ohlcv(
+    code: str,
+    market: str,
+    start_str: str,
+    kw_token: str | None = None,
+    kw_env: str = "mock",
+    use_kiwoom: bool = False,
+) -> pd.DataFrame | None:
+    """개별 종목 일봉 수집 (키움 API 우선 옵션 -> 네이버 차트 XML -> FDR -> Yahoo)"""
+    if use_kiwoom and kw_token:
+        kdf = kiwoom_fetch_daily_chart(code, kw_token, kw_env)
+        if kdf is not None and len(kdf) >= 60:
+            return kdf
+
+    # 네이버 fchart XML (해외 클라우드에서도 가장 빠르고 안정적)
+    try:
+        url = f"https://fchart.stock.naver.com/sise.nhn?symbol={code}&timeframe=day&count=300&requestType=0"
+        raw = _http_get_bytes(url, timeout=6)
+        if raw:
+            txt = raw.decode("euc-kr", errors="ignore")
+            items = re.findall(r'data="([^"]+)"', txt)
+            if len(items) >= 40:
+                rows = []
+                for it in items:
+                    parts = it.split("|")
+                    if len(parts) < 6:
+                        continue
+                    c = _parse_float(parts[4])
+                    if c <= 0:
+                        continue
+                    rows.append({
+                        "Date": pd.to_datetime(parts[0], format="%Y%m%d"),
+                        "Open": _parse_float(parts[1], c) or c,
+                        "High": _parse_float(parts[2], c) or c,
+                        "Low": _parse_float(parts[3], c) or c,
+                        "Close": c,
+                        "Volume": _parse_float(parts[5], 0.0),
+                    })
+                if len(rows) >= 40:
+                    return pd.DataFrame(rows).set_index("Date").sort_index()
+    except Exception:
+        pass
+
+    # FDR 백업
+    if fdr is not None:
+        try:
+            df = fdr.DataReader(code, start_str)
+            if df is not None and len(df) >= 40:
+                df = df[["Open", "High", "Low", "Close", "Volume"]].copy()
+                df.index = pd.to_datetime(df.index).tz_localize(None)
+                return df[df["Close"] > 0].sort_index()
+        except Exception:
+            pass
+
+    # Yahoo Finance 백업
+    suffix = ".KS" if market == "KOSPI" else ".KQ"
+    return _fetch_yahoo_daily(f"{code}{suffix}", days=320)
+
+
+def _detect_buy2_phase(df: pd.DataFrame) -> dict:
+    """
+    업로드된 PDF 전략의 매수2국면 정밀 판정:
+    - 20일선 상승각 유지 + 5일선이 20일선 데드크로스 없이 지지·반등
+    - 세부 유형: 14일선 지지 / 20일선 지지 / 5일선 강세조정
+    - 최근 20거래일 내 매수발생일 및 매수가격 자동 탐지
+    """
+    out = {
+        "buy2_pass": False,
+        "buy2_score": 0,
+        "buy2_type": "-",
+        "buy2_date": "-",
+        "buy2_price": 0,
+        "buy2_weekly": False,
+    }
+    if df is None or len(df) < 65:
+        return out
+
+    close = df["Close"].astype(float)
+    open_s = df["Open"].astype(float)
+    low_s = df["Low"].astype(float)
+    vol = df["Volume"].astype(float)
+
+    ma5 = close.rolling(5).mean()
+    ma14 = close.rolling(14).mean()
+    ma20 = close.rolling(20).mean()
+    ma60 = close.rolling(60).mean()
+    ma240 = close.rolling(240).mean() if len(df) >= 240 else close.rolling(min(len(df), 120)).mean()
+    vol20 = vol.rolling(20).mean()
+
+    c_now = float(close.iloc[-1])
+    m5_now = float(ma5.iloc[-1])
+    m14_now = float(ma14.iloc[-1])
+    m20_now = float(ma20.iloc[-1])
+    m20_prev5 = float(ma20.iloc[-6]) if len(ma20) >= 6 else m20_now
+    m60_now = float(ma60.iloc[-1])
+    m240_now = float(ma240.iloc[-1])
+
+    if m20_now <= 0 or m20_prev5 <= 0:
+        return out
+
+    ma20_rising = m20_now > m20_prev5 * 1.001
+    no_dead_cross = m5_now >= m20_now * 0.992
+    above_ma20 = c_now >= m20_now * 0.99
+    align_2060 = m20_now > m60_now and (m60_now > float(ma60.iloc[-6]) if len(ma60) >= 6 else True)
+    above_240 = c_now >= m240_now
+
+    # 최근 10거래일 내 14일선 / 20일선 근접 지지 후 반등 여부
+    recent_gap_14 = float(((low_s.iloc[-7:] - ma14.iloc[-7:]) / ma14.iloc[-7:]).min())
+    recent_gap_20 = float(((low_s.iloc[-7:] - ma20.iloc[-7:]) / ma20.iloc[-7:]).min())
+    gap_5_20 = (m5_now - m20_now) / m20_now * 100.0
+
+    # 주봉 매수2국면 체크 (5주선 >= 20주선 & 20주선 상승)
+    weekly_ok = False
+    try:
+        w_close = close.resample("W-FRI").last().dropna()
+        if len(w_close) >= 25:
+            w5 = w_close.rolling(5).mean()
+            w20 = w_close.rolling(20).mean()
+            weekly_ok = bool(w5.iloc[-1] >= w20.iloc[-1] * 0.99 and w20.iloc[-1] > w20.iloc[-4])
+    except Exception:
+        pass
+
+    # 최근 20거래일 중 매수발생일 및 매수가격 탐지
+    sig_date = "-"
+    sig_price = 0
+    lookback = min(20, len(df) - 25)
+    for k in range(len(df) - 1, len(df) - 1 - max(1, lookback), -1):
+        ck = float(close.iloc[k])
+        ok = float(open_s.iloc[k])
+        lk = float(low_s.iloc[k])
+        m5k = float(ma5.iloc[k])
+        m14k = float(ma14.iloc[k])
+        m20k = float(ma20.iloc[k])
+        m20k_prev = float(ma20.iloc[k - 5]) if k >= 5 else m20k
+        ck_prev = float(close.iloc[k - 1])
+        m5k_prev = float(ma5.iloc[k - 1])
+        vk = float(vol.iloc[k])
+        v20k = float(vol20.iloc[k]) if not pd.isna(vol20.iloc[k]) else 0.0
+
+        is_bull = ck >= ok and ck > ck_prev
+        is_m20_up = m20k > m20k_prev
+        is_no_dc = m5k >= m20k * 0.992
+        cross_5 = ck >= m5k and (ck_prev <= m5k_prev * 1.005 or lk <= m5k * 1.01)
+        touch_14_or_20 = lk <= m14k * 1.025 or lk <= m20k * 1.03
+        vol_turn = v20k > 0 and vk >= v20k * 0.9
+
+        if is_bull and is_m20_up and is_no_dc and (cross_5 or touch_14_or_20) and vol_turn:
+            sig_date = df.index[k].strftime("%Y-%m-%d")
+            sig_price = int(round(ck))
+            break
+
+    # 유형 분류
+    b_type = "-"
+    if ma20_rising and no_dead_cross and above_ma20:
+        if -0.025 <= recent_gap_14 <= 0.025 and recent_gap_20 > 0.005:
+            b_type = "14일선 지지"
+        elif -0.03 <= recent_gap_20 <= 0.035:
+            b_type = "20일선 지지"
+        elif c_now >= m5_now * 0.985 and 0.0 <= gap_5_20 <= 9.0:
+            b_type = "5일선 강세조정"
+
+    score = 0
+    if ma20_rising:
+        score += 25
+    if no_dead_cross and above_ma20:
+        score += 20
+    if b_type == "14일선 지지":
+        score += 20
+    elif b_type in ("20일선 지지", "5일선 강세조정"):
+        score += 15
+    if align_2060:
+        score += 12
+    if above_240:
+        score += 8
+    if sig_date != "-":
+        score += 10
+    if weekly_ok:
+        score += 5
+
+    score = min(100, score)
+    buy2_pass = bool(ma20_rising and no_dead_cross and above_ma20 and b_type != "-" and score >= 70)
+
+    out.update({
+        "buy2_pass": buy2_pass,
+        "buy2_score": score,
+        "buy2_type": b_type if buy2_pass else "-",
+        "buy2_date": sig_date,
+        "buy2_price": sig_price,
+        "buy2_weekly": weekly_ok,
+    })
+    return out
+
+
+def _build_universe_dataset(
+    stock_list: list[tuple[str, str, str, float]],
+    kw_token: str | None = None,
+    kw_env: str = "mock",
+    use_kiwoom: bool = False,
+) -> tuple[pd.DataFrame, dict, float]:
+    """400종목 일봉을 병렬 수집하고 지표·RS·시장 체력(Breadth)을 계산합니다."""
+    start_str = (datetime.now(KST) - timedelta(days=430)).strftime("%Y-%m-%d")
+    hist_map: dict[str, pd.DataFrame] = {}
+    records = []
+
+    def _worker(item: tuple[str, str, str, float]):
+        code, name, market, marcap_tril = item
+        df = _fetch_single_stock_ohlcv(code, market, start_str, kw_token, kw_env, use_kiwoom)
+        if df is None or len(df) < 60:
+            return None
+        return item, df
+
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        futs = [pool.submit(_worker, it) for it in stock_list]
+        for fut in as_completed(futs):
+            res = fut.result()
+            if res is None:
+                continue
+            (code, name, market, marcap_tril), df = res
+            hist_map[code] = df
+
+            close = df["Close"].astype(float)
+            high = df["High"].astype(float)
+            low = df["Low"].astype(float)
+            vol = df["Volume"].astype(float)
+
+            c_now = float(close.iloc[-1])
+            c_prev = float(close.iloc[-2]) if len(close) >= 2 else c_now
+            chg_pct = ((c_now - c_prev) / c_prev * 100.0) if c_prev > 0 else 0.0
+
+            ma10 = float(close.ewm(span=10, adjust=False).mean().iloc[-1])
+            ma20 = float(close.ewm(span=20, adjust=False).mean().iloc[-1])
+            ma50 = float(close.rolling(50).mean().iloc[-1])
+            ma150 = float(close.rolling(min(150, len(close))).mean().iloc[-1])
+            ma200_s = close.rolling(min(200, len(close))).mean()
+            ma200 = float(ma200_s.iloc[-1])
+            ma200_prev = float(ma200_s.iloc[-21]) if len(ma200_s) >= 22 else ma200
+
+            w52_high = float(high.iloc[-min(250, len(high)):].max())
+            w52_low = float(low.iloc[-min(250, len(low)):].min())
+            from_high_pct = ((w52_high - c_now) / w52_high * 100.0) if w52_high > 0 else 0.0
+            from_low_pct = ((c_now - w52_low) / w52_low * 100.0) if w52_low > 0 else 0.0
+
+            # 최근 10일 변동성 수축폭(%) 및 ADR(%)
+            h10 = float(high.iloc[-10:].max())
+            l10 = float(low.iloc[-10:].min())
+            vcp10 = ((h10 - l10) / l10 * 100.0) if l10 > 0 else 0.0
+            adr20 = float(((high.iloc[-20:] - low.iloc[-20:]) / low.iloc[-20:] * 100.0).mean())
+
+            # 20일 평균 거래대금(억원)
+            tv20_eok = float((close.iloc[-20:] * vol.iloc[-20:]).mean() / 1e8)
+
+            # 가중 상대강도 원점수 (3개월 40% + 6개월 20% + 9개월 20% + 12개월 20%)
+            def _ret(n: int) -> float:
+                idx = max(0, len(close) - 1 - n)
+                base = float(close.iloc[idx])
+                return ((c_now - base) / base * 100.0) if base > 0 else 0.0
+
+            r3m = _ret(60)
+            r6m = _ret(120)
+            r9m = _ret(180)
+            r12m = _ret(240)
+            rs_raw = r3m * 0.4 + r6m * 0.2 + r9m * 0.2 + r12m * 0.2
+
+            b2 = _detect_buy2_phase(df)
+
+            records.append({
+                "코드": code,
+                "종목명": name,
+                "시장": market,
+                "시총(조)": round(float(marcap_tril), 2),
+                "현재가": int(round(c_now)),
+                "등락률(%)": round(chg_pct, 2),
+                "20일거래대금(억)": round(tv20_eok, 1),
+                "고점대비(%)": round(-from_high_pct, 2),
+                "저점대비(%)": round(from_low_pct, 2),
+                "수축폭(%)": round(vcp10, 2),
+                "ADR(%)": round(adr20, 2),
+                "3개월(%)": round(r3m, 2),
+                "RS_RAW": rs_raw,
+                "정배열": bool(c_now > ma50 > ma150 > ma200 and ma200 > ma200_prev),
+                "EMA지지": bool(c_now >= ma20 * 0.985 and ma10 >= ma20 * 0.99),
+                "위50일선": bool(c_now > ma50),
+                "매수2국면충족": b2["buy2_pass"],
+                "매수2국면점수": b2["buy2_score"],
+                "매수2국면유형": b2["buy2_type"],
+                "매수발생일": b2["buy2_date"],
+                "매수가격": b2["buy2_price"],
+                "주봉2국면": b2["buy2_weekly"],
+            })
+
+    if not records:
+        return pd.DataFrame(), {}, 0.0
+
+    summary_df = pd.DataFrame(records)
+    # 1~99 백분위 RS 계산
+    summary_df["RS"] = (summary_df["RS_RAW"].rank(pct=True) * 98 + 1).round().astype(int)
+    summary_df = summary_df.drop(columns=["RS_RAW"]).sort_values(by="시총(조)", ascending=False).reset_index(drop=True)
+    breadth_pct = round(float(summary_df["위50일선"].mean() * 100.0), 1)
+    return summary_df, hist_map, breadth_pct
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def _load_top400_cached(refresh_slot: str, kw_flag: str):
+    """400종목 정상 수집 시 지정 시각까지 24시간 캐시합니다."""
+    stock_list = get_top400_krx_universe()
+    if len(stock_list) < 200:
+        raise RuntimeError("400종목 목록 수집 일시 지연")
+    kw_app, kw_sec, kw_env = get_kiwoom_config()
+    use_kw = bool(st.session_state.get("kw_use_api", False) and kw_app and kw_sec)
+    kw_token = None
+    if use_kw:
+        kw_token, _ = kiwoom_issue_token(kw_app, kw_sec, kw_env)
+    return _build_universe_dataset(stock_list, kw_token, kw_env, use_kw)
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def _load_fallback_short_cached(refresh_slot: str):
+    """일시 장애 시 2분만 짧게 캐시 후 자동 재시도합니다."""
+    return _build_universe_dataset(FALLBACK_STOCKS)
+
+
+def load_krx_universe_data(refresh_slot: str, kw_flag: str):
+    """400종목 우선 로드 (장애 시 2분 단기 대체)"""
+    try:
+        return _load_top400_cached(refresh_slot, kw_flag)
+    except Exception:
+        return _load_fallback_short_cached(refresh_slot)
+
+
+# -----------------------------------------------------------------------------
+# 7. 시장 국면 분석 & 차트 생성기
+# -----------------------------------------------------------------------------
+def classify_daily_regimes(df: pd.DataFrame) -> dict:
+    """코스피/코스닥 지수의 상승·중립·하락 국면 및 분산일을 계산합니다."""
+    if df is None or len(df) < 30:
+        return {
+            "regime": "중립",
+            "streak": 1,
+            "close": 0.0,
+            "pct": 0.0,
+            "ma_text": "데이터 수집 중",
+            "dist_days": 0,
+            "dd_1y": 0.0,
+        }
+
+    close = df["Close"].astype(float)
+    vol = df["Volume"].astype(float)
+    ema20 = close.ewm(span=20, adjust=False).mean()
+    sma50 = close.rolling(50).mean()
+    sma150 = close.rolling(min(150, len(close))).mean()
+
+    regimes = []
+    for i in range(len(df)):
+        c = float(close.iloc[i])
+        e20 = float(ema20.iloc[i])
+        s50 = float(sma50.iloc[i]) if not pd.isna(sma50.iloc[i]) else c
+        if c > e20 and c > s50:
+            regimes.append("상승")
+        elif c < e20 and c < s50:
+            regimes.append("하락")
+        else:
+            regimes.append("중립")
+
+    cur_reg = regimes[-1]
+    streak = 1
+    for r in reversed(regimes[:-1]):
+        if r == cur_reg:
+            streak += 1
+        else:
+            break
+
+    c_now = float(close.iloc[-1])
+    c_prev = float(close.iloc[-2]) if len(close) >= 2 else c_now
+    pct = ((c_now - c_prev) / c_prev * 100.0) if c_prev > 0 else 0.0
+
+    # 최근 15거래일 분산일 (전일 대비 -0.2% 이상 하락 & 거래량 증가)
+    dist_days = 0
+    for i in range(max(1, len(df) - 15), len(df)):
+        p_chg = (float(close.iloc[i]) - float(close.iloc[i - 1])) / max(1e-6, float(close.iloc[i - 1])) * 100.0
+        if p_chg <= -0.2 and float(vol.iloc[i]) > float(vol.iloc[i - 1]):
+            dist_days += 1
+
+    hi_1y = float(close.iloc[-min(250, len(close)):].max())
+    dd_1y = ((c_now - hi_1y) / hi_1y * 100.0) if hi_1y > 0 else 0.0
+
+    p20 = "위" if c_now >= float(ema20.iloc[-1]) else "아래"
+    p50 = "위" if c_now >= float(sma50.iloc[-1]) else "아래"
+    p150 = "위" if c_now >= float(sma150.iloc[-1]) else "아래"
+    ma_text = f"종가가 20EMA {p20} · 50SMA {p50} · 150SMA {p150}"
+
+    return {
+        "regime": cur_reg,
+        "streak": streak,
+        "close": c_now,
+        "pct": pct,
+        "ma_text": ma_text,
+        "dist_days": dist_days,
+        "dd_1y": dd_1y,
+    }
+
+
+def build_breadth_chart(universe_df: pd.DataFrame) -> go.Figure:
+    """코스피/코스닥 시장별 50일선 상회 종목 비율(시장 체력) 차트"""
+    fig = go.Figure()
+    if universe_df is None or universe_df.empty:
+        fig.update_layout(height=240, margin=dict(l=20, r=20, t=30, b=20))
+        return fig
+
+    ks_df = universe_df[universe_df["시장"] == "KOSPI"]
+    kq_df = universe_df[universe_df["시장"] == "KOSDAQ"]
+    ks_b = float(ks_df["위50일선"].mean() * 100.0) if not ks_df.empty else 0.0
+    kq_b = float(kq_df["위50일선"].mean() * 100.0) if not kq_df.empty else 0.0
+    all_b = float(universe_df["위50일선"].mean() * 100.0)
+
+    fig.add_trace(
+        go.Bar(
+            x=["전체 400종목", "코스피 200", "코스닥 200"],
+            y=[round(all_b, 1), round(ks_b, 1), round(kq_b, 1)],
+            text=[f"{all_b:.1f}%", f"{ks_b:.1f}%", f"{kq_b:.1f}%"],
+            textposition="outside",
+            marker_color=["#4f46e5", "#e11d48", "#2563eb"],
+            width=0.45,
+        )
+    )
+    fig.update_layout(
+        title="50일 이동평균선 상회 종목 비율 (%)",
+        yaxis=dict(range=[0, 110], title="%"),
+        height=270,
+        margin=dict(l=30, r=20, t=45, b=30),
+        plot_bgcolor="rgba(0,0,0,0)",
+        paper_bgcolor="rgba(0,0,0,0)",
+    )
+    return fig
+
+
+def render_chart(fig: go.Figure, key: str | None = None) -> None:
+    """모바일 터치 오작동 방지 차트 잠금 설정을 적용해 Plotly 차트를 출력합니다."""
+    locked = st.session_state.get("chart_zoom_lock", True)
+    if locked:
+        fig.update_xaxes(fixedrange=True)
+        fig.update_yaxes(fixedrange=True)
+    else:
+        fig.update_xaxes(fixedrange=False)
+        fig.update_yaxes(fixedrange=False)
+
+    st.plotly_chart(
+        fig,
+        use_container_width=True,
+        key=key,
+        config={
+            "doubleClick": "reset+autosize",
+            "displayModeBar": not locked,
+            "scrollZoom": False,
+        },
+    )
+
+
+def build_stock_candle_chart(
+    df: pd.DataFrame,
+    title: str,
+    strategy: str = "",
+    buy_date: str = "-",
+    buy_price: int = 0,
+    height: int = 420,
+) -> go.Figure:
+    """종목 캔들 + 거래량 + 이동평균선 (+ 매수2국면 매수위치 마커) 차트"""
+    sub = df.tail(120).copy()
+    sub["MA5"] = df["Close"].rolling(5).mean().reindex(sub.index)
+    sub["MA14"] = df["Close"].rolling(14).mean().reindex(sub.index)
+    sub["MA20"] = df["Close"].rolling(20).mean().reindex(sub.index)
+    sub["MA50"] = df["Close"].rolling(50).mean().reindex(sub.index)
+    sub["MA60"] = df["Close"].rolling(60).mean().reindex(sub.index)
+    sub["MA150"] = df["Close"].rolling(min(150, len(df))).mean().reindex(sub.index)
+    sub["MA240"] = df["Close"].rolling(min(240, len(df))).mean().reindex(sub.index)
+
+    x_labels = [d.strftime("%Y-%m-%d") for d in sub.index]
+
+    fig = make_subplots(
+        rows=2,
+        cols=1,
+        shared_xaxes=True,
+        vertical_spacing=0.04,
+        row_heights=[0.76, 0.24],
+    )
+
+    fig.add_trace(
+        go.Candlestick(
+            x=x_labels,
+            open=sub["Open"],
+            high=sub["High"],
+            low=sub["Low"],
+            close=sub["Close"],
+            increasing_line_color="#e11d48",
+            decreasing_line_color="#2563eb",
+            name="주가",
+        ),
+        row=1,
+        col=1,
+    )
+
+    if strategy == "매수2국면":
+        ma_specs = [
+            ("MA5", "5일선", "#e11d48", "solid", 1.8),
+            ("MA14", "14일선", "#10b981", "dot", 1.6),
+            ("MA20", "20일선", "#111827", "solid", 2.0),
+            ("MA60", "60일선", "#2563eb", "solid", 1.4),
+            ("MA240", "240일선", "#92400e", "solid", 1.4),
+        ]
+    else:
+        ma_specs = [
+            ("MA20", "20일선", "#10b981", "solid", 1.5),
+            ("MA50", "50일선", "#2563eb", "solid", 1.6),
+            ("MA150", "150일선", "#8b5cf6", "dot", 1.4),
+        ]
+
+    for col_name, lbl, color, dash, width in ma_specs:
+        fig.add_trace(
+            go.Scatter(
+                x=x_labels,
+                y=sub[col_name],
+                mode="lines",
+                name=lbl,
+                line=dict(color=color, width=width, dash=dash),
+            ),
+            row=1,
+            col=1,
+        )
+
+    # 매수2국면 매수위치 마커 표기
+    if strategy == "매수2국면" and buy_date and buy_date != "-" and buy_price > 0 and buy_date in x_labels:
+        b_idx = x_labels.index(buy_date)
+        marker_y = float(sub["Low"].iloc[b_idx]) * 0.975
+        fig.add_trace(
+            go.Scatter(
+                x=[buy_date],
+                y=[marker_y],
+                mode="markers+text",
+                marker=dict(symbol="triangle-up", size=14, color="#e11d48"),
+                text=[f"▲ 매수 {int(buy_price):,}원"],
+                textposition="bottom center",
+                textfont=dict(color="#e11d48", size=11, family="sans-serif"),
+                name="매수위치",
+                showlegend=False,
+            ),
+            row=1,
+            col=1,
+        )
+
+    vol_colors = [
+        "#fca5a5" if float(sub["Close"].iloc[i]) >= float(sub["Open"].iloc[i]) else "#93c5fd"
+        for i in range(len(sub))
+    ]
+    fig.add_trace(
+        go.Bar(
+            x=x_labels,
+            y=sub["Volume"],
+            marker_color=vol_colors,
+            name="거래량",
+            showlegend=False,
+        ),
+        row=2,
+        col=1,
+    )
+
+    fig.update_layout(
+        title=dict(text=title, font=dict(size=14)),
+        height=height,
+        xaxis_rangeslider_visible=False,
+        margin=dict(l=12, r=12, t=42, b=16),
+        legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="right", x=1),
+        hovermode="x unified",
+    )
+    fig.update_xaxes(type="category", nticks=6)
+    return fig
+
+
+# -----------------------------------------------------------------------------
+# 8. 3대 트레이더 전략 + 매수2국면 점수 계산
+# -----------------------------------------------------------------------------
+def score_strategies(
+    df: pd.DataFrame,
+    strategy: str,
+    min_rs: int = 70,
+    max_pullback: float = 15.0,
+    strict_filter: bool = True,
+) -> pd.DataFrame:
+    if df is None or df.empty:
+        return pd.DataFrame()
+
+    work = df.copy()
+    scores = []
+    passed = []
+
+    for _, r in work.iterrows():
+        rs = float(r["RS"])
+        dd = abs(float(r["고점대비(%)"]))
+        vcp = float(r["수축폭(%)"])
+        adr = float(r["ADR(%)"])
+        r3m = float(r["3개월(%)"])
+        aligned = bool(r["정배열"])
+        ema_ok = bool(r["EMA지지"])
+
+        if strategy == "윌리엄 오닐 (컵 위드 핸들)":
+            s = 0
+            s += 30 if rs >= min_rs else (15 if rs >= min_rs - 10 else 0)
+            s += 25 if dd <= max_pullback else (12 if dd <= max_pullback + 8 else 0)
+            s += 20 if r3m >= 15 else (10 if r3m >= 5 else 0)
+            s += 15 if bool(r["위50일선"]) else 0
+            s += 10 if vcp <= 15 else 0
+            ok = rs >= min_rs and dd <= max_pullback and bool(r["위50일선"])
+        elif strategy == "마크 미너비니 (트렌드 템플릿 & VCP)":
+            s = 0
+            s += 30 if aligned else (12 if bool(r["위50일선"]) else 0)
+            s += 25 if rs >= min_rs else (10 if rs >= min_rs - 10 else 0)
+            s += 25 if vcp <= max_pullback else (10 if vcp <= max_pullback + 5 else 0)
+            s += 20 if dd <= 25 else 0
+            ok = aligned and rs >= min_rs and vcp <= max_pullback
+        elif strategy == "크리스티안 쿨라메기 (브레이크아웃)":
+            s = 0
+            s += 30 if r3m >= 25 else (15 if r3m >= 12 else 0)
+            s += 25 if ema_ok else 0
+            s += 20 if adr >= 3.5 else (10 if adr >= 2.5 else 0)
+            s += 25 if rs >= min_rs else 0
+            ok = ema_ok and rs >= min_rs and dd <= max_pullback + 5
+        else:  # 매수2국면
+            s = int(r["매수2국면점수"])
+            ok = bool(r["매수2국면충족"]) and rs >= min_rs and dd <= max(max_pullback, 12.0)
+
+        scores.append(int(min(100, s)))
+        passed.append(ok)
+
+    work["매칭률(%)"] = scores
+    work["_pass"] = passed
+    if strict_filter:
+        work = work[work["_pass"]]
+
+    return work.sort_values(by=["매칭률(%)", "RS", "20일거래대금(억)"], ascending=False).drop(columns=["_pass"]).reset_index(drop=True)
+
+
+# -----------------------------------------------------------------------------
+# 9. 매수2국면 모의 매매일지 함수
+# -----------------------------------------------------------------------------
 def load_sim_journal_file() -> list[dict]:
     """저장된 모의 매매일지 JSON 파일을 불러옵니다."""
     if not os.path.exists(SIM_JOURNAL_FILE):
@@ -53,7 +1584,7 @@ def get_buy2_sim_candidates(universe_df: pd.DataFrame) -> pd.DataFrame:
     """매수2국면 조건 + 시총 5천억 이상 + 하루 거래대금 100억 이상 필터를 통과한 모의 매수 후보를 반환합니다."""
     if universe_df is None or universe_df.empty:
         return pd.DataFrame()
-    scored = score_strategies(universe_df, "매수2국면", min_rs=60, max_pullback=6.0, strict_filter=True)
+    scored = score_strategies(universe_df, "매수2국면", min_rs=60, max_pullback=12.0, strict_filter=True)
     if scored.empty:
         return scored
     cond = (
@@ -131,7 +1662,6 @@ def evaluate_sim_journal(
             eval_price = int(round(float(df["Close"].iloc[-1])))
             ret_pct = ((eval_price - buy_price) / buy_price) * 100.0
 
-            # 매수 발생일 다음 거래일부터 실제 고가/저가를 스캔해 -8% 손절 / +24% 익절 판정
             try:
                 buy_ts = pd.Timestamp(buy_date)
                 after_df = df[df.index > buy_ts]
@@ -205,16 +1735,595 @@ def evaluate_sim_journal(
     return pd.DataFrame(rows), summary
 
 
-def get_refresh_slots() -> tuple[str, str]:
-# ... existing code ...
+# -----------------------------------------------------------------------------
+# 10. 차트모양 검색기 패턴 생성 및 유사도 계산
+# -----------------------------------------------------------------------------
+def generate_shape_template(preset: str, length: int) -> np.ndarray:
+    t = np.linspace(0.0, 1.0, length)
+    if preset == "쌍바닥 (W자 반등)":
+        pts_x = [0.0, 0.20, 0.30, 0.50, 0.70, 0.80, 1.0]
+        pts_y = [0.85, 0.20, 0.18, 0.55, 0.22, 0.25, 0.90]
+        return np.interp(t, pts_x, pts_y)
+    if preset == "상승 후 눌림목 (N자)":
+        pts_x = [0.0, 0.40, 0.65, 1.0]
+        pts_y = [0.15, 0.80, 0.48, 0.95]
+        return np.interp(t, pts_x, pts_y)
+    if preset == "컵 앤 핸들":
+        pts_x = [0.0, 0.20, 0.42, 0.65, 0.80, 1.0]
+        pts_y = [0.82, 0.28, 0.18, 0.80, 0.64, 0.94]
+        return np.interp(t, pts_x, pts_y)
+    if preset == "박스권 횡보 후 돌파":
+        pts_x = [0.0, 0.18, 0.35, 0.52, 0.70, 1.0]
+        pts_y = [0.30, 0.38, 0.28, 0.36, 0.30, 0.95]
+        return np.interp(t, pts_x, pts_y)
+    if preset == "역헤드앤숄더":
+        pts_x = [0.0, 0.18, 0.32, 0.50, 0.68, 0.82, 1.0]
+        pts_y = [0.70, 0.38, 0.68, 0.14, 0.68, 0.40, 0.92]
+        return np.interp(t, pts_x, pts_y)
+    # 급락 후 V자 반등
+    pts_x = [0.0, 0.45, 1.0]
+    pts_y = [0.90, 0.12, 0.92]
+    return np.interp(t, pts_x, pts_y)
+
+
+def search_similar_shapes(
+    hist_map: dict,
+    universe_df: pd.DataFrame,
+    template: np.ndarray,
+    period: int,
+    vol_weight: float,
+    min_volat: float,
+    min_tv_eok: float,
+    market_filter: str,
+) -> list[dict]:
+    results = []
+    t_std = np.std(template)
+    if t_std < 1e-8:
+        return results
+    t_norm = (template - np.mean(template)) / t_std
+
+    for _, row in universe_df.iterrows():
+        if market_filter != "전체" and row["시장"] != market_filter:
+            continue
+        if float(row["20일거래대금(억)"]) < min_tv_eok:
+            continue
+        code = str(row["코드"])
+        df = hist_map.get(code)
+        if df is None or len(df) < period:
+            continue
+        sub = df.tail(period)
+        prices = sub["Close"].values.astype(float)
+        mn, mx = float(np.min(prices)), float(np.max(prices))
+        volat = ((mx - mn) / mn * 100.0) if mn > 0 else 0.0
+        if volat < min_volat:
+            continue
+        p_std = np.std(prices)
+        if p_std < 1e-8:
+            continue
+        p_norm = (prices - np.mean(prices)) / p_std
+        corr = float(np.mean(t_norm * p_norm))
+        price_sim = max(0.0, min(100.0, (corr + 1.0) / 2.0 * 100.0))
+
+        # 후반부 거래대금 증가 가중치
+        tv = (sub["Close"].values * sub["Volume"].values).astype(float)
+        half = max(1, period // 2)
+        tv_ratio = float(np.mean(tv[half:])) / max(1.0, float(np.mean(tv[:half])))
+        vol_sim = min(100.0, tv_ratio * 55.0)
+
+        total_sim = (1.0 - vol_weight) * price_sim + vol_weight * vol_sim
+        results.append({
+            "코드": code,
+            "종목명": row["종목명"],
+            "시장": row["시장"],
+            "유사도(%)": round(total_sim, 1),
+            "변동폭(%)": round(volat, 1),
+            "현재가": row["현재가"],
+            "20일거래대금(억)": row["20일거래대금(억)"],
+            "df": sub,
+        })
+
+    results.sort(key=lambda x: x["유사도(%)"], reverse=True)
+    return results[:12]
+
+
+# -----------------------------------------------------------------------------
+# 11. 세션 상태 초기화
+# -----------------------------------------------------------------------------
+if "view" not in st.session_state:
+    st.session_state["view"] = "시장 상황"
+if "is_unlocked" not in st.session_state:
+    st.session_state["is_unlocked"] = False
 if "research_memo" not in st.session_state:
     st.session_state["research_memo"] = "오늘 시장 주도주 및 매매 복기 메모를 자유롭게 기록하세요."
 if "sim_journal" not in st.session_state:
     st.session_state["sim_journal"] = load_sim_journal_file()
 if "chart_zoom_lock" not in st.session_state:
     st.session_state["chart_zoom_lock"] = True
-# ... existing code ...
-# VIEW 6: 연구 (관리자 로그인 후 모의 매매일지 · 키움증권 공식 REST API 연동 · 연구 노트 · 캐시 관리)
+if "scr_slider_lock" not in st.session_state:
+    st.session_state["scr_slider_lock"] = True
+if "shape_slider_lock" not in st.session_state:
+    st.session_state["shape_slider_lock"] = True
+
+# -----------------------------------------------------------------------------
+# 12. 상단 네비게이션 바 (이전 관리자 로그인 🔒 방식 유지)
+# -----------------------------------------------------------------------------
+nav_cols = st.columns([1.2, 1.1, 1.0, 1.35, 1.25, 0.9, 0.85, 1.35])
+nav_items = [
+    ("시장 상황", "시장 상황"),
+    ("스크리너", "스크리너"),
+    ("차트북", "차트북"),
+    ("차트모양 검색기", "차트모양 검색기"),
+    ("엑셀 내보내기", "엑셀 내보내기"),
+    ("연구", "연구"),
+]
+
+for col, (label, view_key) in zip(nav_cols[:6], nav_items):
+    with col:
+        btn_type = "primary" if st.session_state["view"] == view_key else "secondary"
+        if st.button(label, type=btn_type, use_container_width=True, key=f"nav_{view_key}"):
+            st.session_state["view"] = view_key
+            st.rerun()
+
+with nav_cols[6]:
+    lock_icon = "🔓" if st.session_state.get("is_unlocked", False) else "🔒"
+    with st.popover(lock_icon, use_container_width=True):
+        if st.session_state.get("is_unlocked", False):
+            st.success("관리자 로그인 상태")
+            if st.button("🔒 로그아웃", use_container_width=True, key="pop_logout"):
+                st.session_state["is_unlocked"] = False
+                st.rerun()
+        else:
+            admin_pw = get_admin_password()
+            if not admin_pw:
+                st.error("Secrets에 ADMIN_PASSWORD가 설정되어 있지 않습니다.")
+            else:
+                with st.form("top_admin_login_form", clear_on_submit=True):
+                    pw_in = st.text_input("관리자 로그인 번호", type="password", placeholder="비밀번호 입력")
+                    if st.form_submit_button("로그인", type="primary", use_container_width=True):
+                        if pw_in == admin_pw:
+                            st.session_state["is_unlocked"] = True
+                            st.rerun()
+                        else:
+                            st.error("비밀번호가 일치하지 않습니다.")
+
+with nav_cols[7]:
+    z_locked = st.session_state.get("chart_zoom_lock", True)
+    z_label = "📱 차트 잠금중" if z_locked else "🔓 차트 확대허용"
+    if st.button(z_label, use_container_width=True, key="btn_zoom_lock"):
+        st.session_state["chart_zoom_lock"] = not z_locked
+        st.rerun()
+
+# -----------------------------------------------------------------------------
+# 13. 정기 스케줄 데이터 로드
+# -----------------------------------------------------------------------------
+refresh_slot, refresh_label = get_refresh_slots()
+kw_app, kw_sec, kw_env = get_kiwoom_config()
+kw_token, kw_token_err = (None, "")
+if st.session_state.get("kw_use_api", False) and kw_app and kw_sec:
+    kw_token, kw_token_err = kiwoom_issue_token(kw_app, kw_sec, kw_env)
+kw_flag = f"{kw_env}_{bool(kw_token)}"
+
+with st.spinner("KRX 시장 지수 및 400종목 데이터를 불러오는 중..."):
+    kospi_df, kosdaq_df = load_index_data(refresh_slot)
+    fut_data = load_futures_data(refresh_slot)
+    universe_df, hist_map, breadth_pct = load_krx_universe_data(refresh_slot, kw_flag)
+
+latest_date = (
+    kospi_df.index[-1].strftime("%Y-%m-%d")
+    if kospi_df is not None and not kospi_df.empty
+    else datetime.now(KST).strftime("%Y-%m-%d")
+)
+ks_cnt = int((universe_df["시장"] == "KOSPI").sum()) if not universe_df.empty else 0
+kq_cnt = int((universe_df["시장"] == "KOSDAQ").sum()) if not universe_df.empty else 0
+
+st.caption(
+    f"🕒 정기 갱신: **{refresh_label}** (매일 09:10 · 12:00 · 15:00 · 15:30 · 18:00 · 20:05)  |  "
+    f"📊 분석 대상 **{len(universe_df)}종목** (코스피 {ks_cnt} / 코스닥 {kq_cnt})"
+)
+
+
+# -----------------------------------------------------------------------------
+# 14. VIEW 1: 시장 상황
+# -----------------------------------------------------------------------------
+def render_index_card(name: str, index_code: str, df: pd.DataFrame, refresh_slot_key: str) -> None:
+    info = classify_daily_regimes(df)
+    reg = info["regime"]
+    badge_cls = "mkt-badge-up" if reg == "상승" else ("mkt-badge-down" if reg == "하락" else "mkt-badge-neutral")
+    chg_cls = "mkt-chg-up" if info["pct"] >= 0 else "mkt-chg-down"
+
+    intra_pts, prev_c = load_intraday_index_data(index_code, refresh_slot_key)
+    if not intra_pts and df is not None and len(df) >= 15:
+        intra_pts = [float(x) for x in df["Close"].tail(20).tolist()]
+        prev_c = float(df["Close"].iloc[-2]) if len(df) >= 2 else intra_pts[0]
+    svg_html = build_intraday_sparkline_svg(intra_pts, prev_c, width=148, height=44)
+
+    st.markdown(
+        f"""
+        <div class="mkt-card">
+            <div class="mkt-card-top">
+                <div class="mkt-title">{name}</div>
+                <div style="display:flex; align-items:center; gap:8px;">
+                    <span class="{badge_cls}">{reg}</span>
+                    <span style="font-size:0.88rem; color:#6b7280; font-weight:700;">{info['streak']}거래일째</span>
+                </div>
+            </div>
+            <div class="mkt-price-row">
+                <div>
+                    <span class="mkt-price">{info['close']:,.2f}</span>
+                    <span class="{chg_cls}">{info['pct']:+.2f}%</span>
+                </div>
+                <div>{svg_html}</div>
+            </div>
+            <div class="mkt-sub">{info['ma_text']}</div>
+            <div class="mkt-pill">분산일 {info['dist_days']}번 (최근 15거래일) · 1년 고점 {info['dd_1y']:.1f}%</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def render_futures_block(f_data: dict) -> None:
+    st.markdown(
+        '<div class="sec-head"><span class="sec-title">선물 현황</span>'
+        '<span class="sec-sub">코스피200 · 코스닥150</span></div>',
+        unsafe_allow_html=True,
+    )
+    fc1, fc2 = st.columns(2)
+    for col, key in ((fc1, "kospi200"), (fc2, "kosdaq150")):
+        item = f_data.get(key, {})
+        val = float(item.get("price", 0.0))
+        val_txt = f"{val:,.2f}" if val > 0 else "장중 데이터 대기"
+        with col:
+            st.markdown(
+                f"""
+                <div class="mkt-card">
+                    <div class="mkt-card-top">
+                        <div class="mkt-title">{item.get('name', key)}</div>
+                        <span style="font-size:0.82rem; color:#6b7280; font-weight:600;">최근월물 ({item.get('status', '연동')})</span>
+                    </div>
+                    <div class="mkt-price" style="font-size:1.65rem;">{val_txt}</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+
+if st.session_state["view"] == "시장 상황":
+    st.markdown(
+        f'<div class="sec-head"><span class="sec-title">지금 시장</span>'
+        f'<span class="sec-sub">{latest_date} 기준</span></div>',
+        unsafe_allow_html=True,
+    )
+
+    c1, c2 = st.columns(2)
+    with c1:
+        render_index_card("코스피", "KOSPI", kospi_df, refresh_slot)
+    with c2:
+        render_index_card("코스닥", "KOSDAQ", kosdaq_df, refresh_slot)
+
+    render_futures_block(fut_data)
+
+    st.markdown(
+        '<div class="sec-head"><span class="sec-title">시장 체력</span>'
+        '<span class="sec-sub">400종목 50일선 상회 비율</span></div>',
+        unsafe_allow_html=True,
+    )
+    render_chart(build_breadth_chart(universe_df), key="breadth_chart_main")
+
+
+# -----------------------------------------------------------------------------
+# 15. VIEW 2: 스크리너 (3대 전략 먼저 + 맨 아래 매수2국면 비밀번호 보호)
+# -----------------------------------------------------------------------------
+elif st.session_state["view"] == "스크리너":
+    st.markdown("#### 🔍 400종목 패턴 스크리너")
+
+    strategy_list = [
+        "윌리엄 오닐 (컵 위드 핸들)",
+        "마크 미너비니 (트렌드 템플릿 & VCP)",
+        "크리스티안 쿨라메기 (브레이크아웃)",
+        "매수2국면",
+    ]
+    strat = st.radio("전략 선택", strategy_list, horizontal=True, key="scr_strategy_radio")
+
+    # 매수2국면 비밀번호 보호
+    if strat == "매수2국면" and not st.session_state.get("is_unlocked", False):
+        st.warning("🔒 **매수2국면** 전략은 관리자 비밀번호 입력 후 열람할 수 있습니다.")
+        admin_pw = get_admin_password()
+        if not admin_pw:
+            st.error("관리자 비밀번호가 설정되어 있지 않습니다. Streamlit Cloud Secrets에 `ADMIN_PASSWORD`를 등록해 주세요.")
+        else:
+            cp1, _ = st.columns([1.4, 2.6])
+            with cp1:
+                with st.form("buy2_pw_form", clear_on_submit=True):
+                    pw_try = st.text_input("관리자 로그인 번호", type="password", placeholder="비밀번호를 입력하세요")
+                    if st.form_submit_button("🔓 매수2국면 열기", type="primary", use_container_width=True):
+                        if pw_try == admin_pw:
+                            st.session_state["is_unlocked"] = True
+                            st.rerun()
+                        else:
+                            st.error("비밀번호가 일치하지 않습니다.")
+    else:
+        # 모바일 슬라이더 잠금 버튼
+        sl_col1, sl_col2, sl_col3 = st.columns([1.4, 1.3, 1.3])
+        with sl_col1:
+            s_locked = st.session_state.get("scr_slider_lock", True)
+            if st.button(
+                "🔒 조건 슬라이더 잠금중" if s_locked else "🔓 조건 슬라이더 조절 가능",
+                use_container_width=True,
+                key="btn_scr_slider_lock",
+            ):
+                st.session_state["scr_slider_lock"] = not s_locked
+                st.rerun()
+        with sl_col2:
+            mkt_opt = st.selectbox("시장 필터", ["전체", "KOSPI", "KOSDAQ"], key="scr_mkt_filter")
+        with sl_col3:
+            strict_opt = st.checkbox("조건 엄격 충족만 보기", value=True, key="scr_strict_chk")
+
+        f1, f2 = st.columns(2)
+        with f1:
+            min_rs = st.slider(
+                "최소 RS 강도",
+                min_value=40,
+                max_value=95,
+                value=70 if strat != "매수2국면" else 60,
+                step=5,
+                disabled=st.session_state.get("scr_slider_lock", True),
+                key="scr_min_rs",
+            )
+        with f2:
+            max_pb = st.slider(
+                "최대 고점 괴리/수축 (%)",
+                min_value=3.0,
+                max_value=30.0,
+                value=15.0 if strat != "매수2국면" else 12.0,
+                step=1.0,
+                disabled=st.session_state.get("scr_slider_lock", True),
+                key="scr_max_pb",
+            )
+
+        base_df = universe_df if mkt_opt == "전체" else universe_df[universe_df["시장"] == mkt_opt]
+        scored = score_strategies(base_df, strat, min_rs=min_rs, max_pullback=max_pb, strict_filter=strict_opt)
+
+        st.markdown(f"검색 결과: **{len(scored)}종목**")
+        if scored.empty:
+            st.info("조건을 충족하는 종목이 없습니다. 슬라이더 잠금을 해제하고 조건을 완화해 보세요.")
+        else:
+            if strat == "매수2국면":
+                disp_cols = [
+                    "코드", "종목명", "시장", "시총(조)", "현재가", "등락률(%)",
+                    "매칭률(%)", "매수2국면유형", "매수발생일", "매수가격", "RS", "20일거래대금(억)",
+                ]
+            else:
+                disp_cols = [
+                    "코드", "종목명", "시장", "시총(조)", "현재가", "등락률(%)",
+                    "매칭률(%)", "RS", "고점대비(%)", "수축폭(%)", "20일거래대금(억)",
+                ]
+            valid_disp_cols = [c for c in disp_cols if c in scored.columns]
+            st.dataframe(scored[valid_disp_cols], use_container_width=True, hide_index=True)
+
+            st.markdown("---")
+            view_mode = st.radio(
+                "차트 보기 방식",
+                ["1개 상세 보기", "상위 6개 모아보기", "상위 12개 모아보기", "상위 30개 모아보기"],
+                horizontal=True,
+                key="scr_chart_view_mode",
+            )
+
+            if view_mode == "1개 상세 보기":
+                pick_list = [f"{r['종목명']} ({r['코드']})" for _, r in scored.iterrows()]
+                sel_idx = st.selectbox("종목 선택", range(len(pick_list)), format_func=lambda i: pick_list[i], key="scr_one_pick")
+                row = scored.iloc[sel_idx]
+                df_c = hist_map.get(str(row["코드"]))
+                if df_c is not None:
+                    t_extra = f" · {row['매수2국면유형']} ({row['매수발생일']} / {int(row['매수가격']):,}원)" if strat == "매수2국면" else ""
+                    fig = build_stock_candle_chart(
+                        df_c,
+                        title=f"{row['종목명']} ({row['코드']}) | RS {row['RS']} | 매칭 {row['매칭률(%)']}%{t_extra}",
+                        strategy=strat,
+                        buy_date=str(row.get("매수발생일", "-")),
+                        buy_price=int(row.get("매수가격", 0) or 0),
+                        height=460,
+                    )
+                    render_chart(fig, key=f"scr_single_{row['코드']}")
+            else:
+                limit_n = 6 if "6개" in view_mode else (12 if "12개" in view_mode else 30)
+                sub_rows = scored.head(limit_n)
+                cols_2 = st.columns(2)
+                for i, (_, row) in enumerate(sub_rows.iterrows()):
+                    df_c = hist_map.get(str(row["코드"]))
+                    if df_c is None:
+                        continue
+                    t_extra = f" · {row['매수2국면유형']}" if strat == "매수2국면" else ""
+                    with cols_2[i % 2]:
+                        fig = build_stock_candle_chart(
+                            df_c,
+                            title=f"{i+1}. {row['종목명']} ({row['코드']}) · RS {row['RS']}{t_extra}",
+                            strategy=strat,
+                            buy_date=str(row.get("매수발생일", "-")),
+                            buy_price=int(row.get("매수가격", 0) or 0),
+                            height=340,
+                        )
+                        render_chart(fig, key=f"scr_grid_{limit_n}_{row['코드']}_{i}")
+
+
+# -----------------------------------------------------------------------------
+# 16. VIEW 3: 차트북
+# -----------------------------------------------------------------------------
+elif st.session_state["view"] == "차트북":
+    st.markdown("#### 📖 종목 차트북")
+    if universe_df.empty:
+        st.info("종목 데이터를 불러오지 못했습니다.")
+    else:
+        cb1, cb2 = st.columns([2.2, 1.0])
+        with cb1:
+            q_txt = st.text_input("종목명 또는 코드 검색", placeholder="예: 삼성전자, 005930, 한화...", key="cb_search")
+        with cb2:
+            cb_mkt = st.selectbox("시장", ["전체", "KOSPI", "KOSDAQ"], key="cb_mkt")
+
+        cb_df = universe_df.copy()
+        if cb_mkt != "전체":
+            cb_df = cb_df[cb_df["시장"] == cb_mkt]
+        if q_txt.strip():
+            q_low = q_txt.strip().lower()
+            cb_df = cb_df[
+                cb_df["종목명"].str.lower().str.contains(q_low, na=False)
+                | cb_df["코드"].str.contains(q_low, na=False)
+            ]
+
+        if cb_df.empty:
+            st.warning("검색된 종목이 없습니다.")
+        else:
+            opts = [f"{r['종목명']} ({r['코드']}) · {r['현재가']:,}원 ({r['등락률(%)']:+.2f}%)" for _, r in cb_df.iterrows()]
+            sel_i = st.selectbox("차트 볼 종목 선택", range(len(opts)), format_func=lambda i: opts[i], key="cb_pick")
+            r = cb_df.iloc[sel_i]
+            df_c = hist_map.get(str(r["코드"]))
+            if df_c is not None:
+                m1, m2, m3, m4 = st.columns(4)
+                m1.metric("현재가", f"{int(r['현재가']):,}원", f"{r['등락률(%)']:+.2f}%")
+                m2.metric("시가총액", f"{r['시총(조)']}조")
+                m3.metric("RS 강도", f"{r['RS']}점")
+                m4.metric("20일 평균 거래대금", f"{r['20일거래대금(억)']}억")
+
+                fig = build_stock_candle_chart(
+                    df_c,
+                    title=f"{r['종목명']} ({r['코드']}) 일봉 차트",
+                    height=500,
+                )
+                render_chart(fig, key=f"cb_chart_{r['코드']}")
+
+
+# -----------------------------------------------------------------------------
+# 17. VIEW 4: 차트모양 검색기 (모바일 슬라이더 잠금 버튼 포함)
+# -----------------------------------------------------------------------------
+elif st.session_state["view"] == "차트모양 검색기":
+    st.markdown("#### 🎨 차트모양 검색기")
+
+    sh_top1, sh_top2, sh_top3 = st.columns([1.8, 1.5, 1.0])
+    with sh_top1:
+        preset = st.selectbox(
+            "찾고 싶은 차트 모양 선택",
+            [
+                "쌍바닥 (W자 반등)",
+                "상승 후 눌림목 (N자)",
+                "컵 앤 핸들",
+                "박스권 횡보 후 돌파",
+                "역헤드앤숄더",
+                "급락 후 V자 반등",
+            ],
+            key="shape_preset",
+        )
+    with sh_top2:
+        sh_locked = st.session_state.get("shape_slider_lock", True)
+        st.write("")
+        if st.button(
+            "🔒 기간·거래대금·변동폭 잠금중" if sh_locked else "🔓 기간·거래대금·변동폭 조절 가능",
+            use_container_width=True,
+            key="btn_shape_slider_lock",
+        ):
+            st.session_state["shape_slider_lock"] = not sh_locked
+            st.rerun()
+    with sh_top3:
+        sh_mkt = st.selectbox("시장", ["전체", "KOSPI", "KOSDAQ"], key="shape_mkt")
+
+    sc1, sc2, sc3, sc4 = st.columns(4)
+    with sc1:
+        sh_period = st.slider(
+            "기간 (거래일)",
+            20, 120, 60, 5,
+            disabled=st.session_state.get("shape_slider_lock", True),
+            key="shape_period",
+        )
+    with sc2:
+        sh_vw = st.slider(
+            "거래대금 무게",
+            0.0, 0.8, 0.25, 0.05,
+            disabled=st.session_state.get("shape_slider_lock", True),
+            key="shape_vol_weight",
+        )
+    with sc3:
+        sh_min_v = st.slider(
+            "기간 안 최소 변동폭 (%)",
+            0, 60, 10, 5,
+            disabled=st.session_state.get("shape_slider_lock", True),
+            key="shape_min_volat",
+        )
+    with sc4:
+        sh_min_tv = st.number_input("최소 20일 거래대금 (억)", min_value=0.0, value=50.0, step=10.0, key="shape_min_tv")
+
+    tpl = generate_shape_template(preset, sh_period)
+    tpl_fig = go.Figure()
+    tpl_fig.add_trace(go.Scatter(y=tpl, mode="lines", line=dict(color="#e11d48", width=3), name=preset))
+    tpl_fig.update_layout(
+        title=f"기준 패턴: {preset} ({sh_period}거래일)",
+        height=200,
+        margin=dict(l=20, r=20, t=38, b=16),
+        xaxis=dict(visible=False),
+        yaxis=dict(visible=False),
+    )
+    render_chart(tpl_fig, key="shape_tpl_preview")
+
+    matches = search_similar_shapes(
+        hist_map, universe_df, tpl, sh_period, sh_vw, float(sh_min_v), float(sh_min_tv), sh_mkt
+    )
+
+    if not matches:
+        st.info("조건에 맞는 유사 차트 종목이 없습니다.")
+    else:
+        st.markdown(f"유사도 상위 **{len(matches)}종목**")
+        cols_sh = st.columns(2)
+        for i, m in enumerate(matches):
+            sub_df = m["df"]
+            x_lbls = [d.strftime("%Y-%m-%d") for d in sub_df.index]
+            p_vals = sub_df["Close"].values.astype(float)
+            p_min, p_max = float(np.min(p_vals)), float(np.max(p_vals))
+            tpl_scaled = p_min + (tpl - float(np.min(tpl))) / max(1e-6, float(np.max(tpl) - np.min(tpl))) * (p_max - p_min)
+
+            sfig = go.Figure()
+            sfig.add_trace(go.Scatter(x=x_lbls, y=p_vals, mode="lines", name="주가", line=dict(color="#111827", width=2.2)))
+            sfig.add_trace(go.Scatter(x=x_lbls, y=tpl_scaled, mode="lines", name="패턴", line=dict(color="#e11d48", width=1.5, dash="dot")))
+            sfig.update_layout(
+                title=f"{i+1}. {m['종목명']} ({m['코드']}) · 유사도 {m['유사도(%)']}% · 변동폭 {m['변동폭(%)']}%",
+                height=260,
+                margin=dict(l=12, r=12, t=38, b=16),
+                legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="right", x=1),
+            )
+            sfig.update_xaxes(type="category", nticks=4)
+            with cols_sh[i % 2]:
+                render_chart(sfig, key=f"shape_match_{m['코드']}_{i}")
+
+
+# -----------------------------------------------------------------------------
+# 18. VIEW 5: 엑셀 내보내기 (비로그인 시 매수2국면 컬럼 자동 숨김)
+# -----------------------------------------------------------------------------
+elif st.session_state["view"] == "엑셀 내보내기":
+    st.markdown("#### 📥 분석 데이터 엑셀(.xlsx) 내보내기")
+    if universe_df.empty:
+        st.info("내보낼 데이터가 없습니다.")
+    else:
+        exp_df = universe_df.copy()
+        if not st.session_state.get("is_unlocked", False):
+            secret_cols = ["매수2국면충족", "매수2국면점수", "매수2국면유형", "매수발생일", "매수가격", "주봉2국면"]
+            exp_df = exp_df.drop(columns=[c for c in secret_cols if c in exp_df.columns])
+
+        buf = io.BytesIO()
+        try:
+            with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+                exp_df.to_excel(writer, index=False, sheet_name="KRX_400")
+            st.download_button(
+                "📥 엑셀 파일(.xlsx) 다운로드",
+                data=buf.getvalue(),
+                file_name=f"barcode_krx400_{latest_date}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                type="primary",
+            )
+        except Exception as exc:
+            st.error(f"엑셀 생성 오류: {exc}")
+
+        st.dataframe(exp_df, use_container_width=True, hide_index=True)
+
+
+# -----------------------------------------------------------------------------
+# 19. VIEW 6: 연구 (관리자 로그인 후 모의 매매일지 · 키움 REST API · 메모 & 캐시)
 # -----------------------------------------------------------------------------
 elif st.session_state["view"] == "연구":
     if not st.session_state.get("is_unlocked", False):
@@ -260,7 +2369,6 @@ elif st.session_state["view"] == "연구":
             sim_df, sim_stat = evaluate_sim_journal(sim_entries, hist_map, universe_df)
             candidates_df = get_buy2_sim_candidates(universe_df)
 
-            # 전체 누적 성과 KPI 카드
             km1, km2, km3, km4 = st.columns(4)
             km1.metric(
                 "전체 누적 수익률",
@@ -285,7 +2393,6 @@ elif st.session_state["view"] == "연구":
                 delta_color="off",
             )
 
-            # 일괄 자동 채우기 / 전체 초기화 / JSON 백업 버튼
             ac1, ac2, ac3 = st.columns([2.0, 1.0, 1.2])
             with ac1:
                 if st.button(
@@ -339,7 +2446,6 @@ elif st.session_state["view"] == "연구":
                     use_container_width=True,
                 )
 
-            # 개별 종목 추가 & 삭제 영역
             add_col, del_col = st.columns([1.45, 1.0])
             with add_col:
                 with st.expander("➕ 종목 개별 추가 (시총 5천억↑ · 거래대금 100억↑)", expanded=False):
@@ -439,7 +2545,6 @@ elif st.session_state["view"] == "연구":
                         except Exception as exc:
                             st.error(f"JSON 복원 실패: {exc}")
 
-            # 모의 매매일지 결과 표 출력
             if sim_df.empty:
                 st.info(
                     "아직 모의 매매일지에 등록된 종목이 없습니다. 위의 **`✨ 매수2국면 조건 충족 종목 자동 추가`** 버튼을 누르거나 개별 종목을 추가해 보세요."
@@ -447,7 +2552,6 @@ elif st.session_state["view"] == "연구":
             else:
                 st.dataframe(sim_df, use_container_width=True, hide_index=True)
 
-            # 현재 필터를 통과한 매수2국면 후보 미리보기
             with st.expander(f"📋 현재 매수2국면 모의매수 후보 목록 ({len(candidates_df)}종목 · 시총 5천억↑ & 거래대금 100억↑)", expanded=False):
                 if candidates_df.empty:
                     st.caption("현재 필터 조건을 충족하는 종목이 없습니다.")
@@ -525,14 +2629,14 @@ elif st.session_state["view"] == "연구":
                 st.markdown(
                     f"""
                     1. **[키움증권 REST API 포털(openapi.kiwoom.com)](https://openapi.kiwoom.com)** 로그인 → **모의투자 또는 실전투자 신청** → **AppKey / SecretKey 발급**
-                    2. **IP 등록 안내**: 키움 REST API는 접속 IP 등록이 필요합니다. 현재 이 사이트 서버의 외부 IP는 **`{server_ip}`** 입니다. *(Streamlit 무료 클라우드는 재시작 시 IP가 바뀔 수 있으므로, 고정 IP가 필요하면 로컬 PC 실행이나 고정 IP 서버를 권장합니다.)*
-                    3. **매번 입력하지 않고 영구 저장하기**: Streamlit Cloud 우측 하단 **`Manage app`** → **`⋮`** → **`Settings`** → **`Secrets`**에 아래 내용을 입력하고 저장하세요.
-                    \\`\\`\\`toml
+                    2. **IP 등록 안내**: 키움 REST API는 접속 IP 등록이 필요합니다. 현재 이 사이트 서버의 외부 IP는 **`{server_ip}`** 입니다.
+                    3. **Streamlit Secrets 영구 저장**: 우측 하단 **`Manage app`** → **`⋮`** → **`Settings`** → **`Secrets`**에 아래 내용을 입력하고 저장하세요.
+                    ```toml
                     ADMIN_PASSWORD = "원하는_관리자_비밀번호"
-                    KIWOOM_ENV = "mock"          # 실전투자 시 "real"
+                    KIWOOM_ENV = "mock"
                     KIWOOM_APP_KEY = "발급받은_앱키"
                     KIWOOM_SECRET_KEY = "발급받은_시크릿키"
-                    \\`\\`\\`
+                    ```
                     """
                 )
 
