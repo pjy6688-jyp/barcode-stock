@@ -53,7 +53,8 @@ SIM_STOP_LOSS_PCT = -8.0
 SIM_TAKE_PROFIT_PCT = 24.0
 SIM_MAX_STOCKS = 30
 SIM_MIN_MARCAP_TRIL = 0.5      # 시가총액 5,000억 이상 (0.5조)
-SIM_MIN_TRADE_VAL_EOK = 100.0  # 하루 거래대금 100억 이상
+SIM_MIN_TRADE_VAL_EOK = 50.0   # 하루 거래대금 50억 이상
+SCREENER_MIN_TRADE_VAL_EOK = 50.0  # 스크리너 최소 거래대금 50억 이상
 
 HTTP_HEADERS = {
     "User-Agent": (
@@ -106,7 +107,7 @@ st.markdown(
     """
     <style>
     .block-container {
-        padding-top: 1.2rem;
+        padding-top: 4.2rem !important;
         padding-bottom: 2.5rem;
         max-width: 1280px;
     }
@@ -1500,11 +1501,17 @@ def score_strategies(
     min_rs: int = 70,
     max_pullback: float = 15.0,
     strict_filter: bool = True,
+    min_trade_val_eok: float = SCREENER_MIN_TRADE_VAL_EOK,
 ) -> pd.DataFrame:
     if df is None or df.empty:
         return pd.DataFrame()
 
     work = df.copy()
+    if "20일거래대금(억)" in work.columns and min_trade_val_eok > 0:
+        work = work[work["20일거래대금(억)"] >= min_trade_val_eok].copy()
+    if work.empty:
+        return work
+
     scores = []
     passed = []
 
@@ -1581,7 +1588,7 @@ def save_sim_journal_file(entries: list[dict]) -> None:
 
 
 def get_buy2_sim_candidates(universe_df: pd.DataFrame) -> pd.DataFrame:
-    """매수2국면 조건 + 시총 5천억 이상 + 하루 거래대금 100억 이상 필터를 통과한 모의 매수 후보를 반환합니다."""
+    """매수2국면 조건 + 시총 5천억 이상 + 하루 거래대금 50억 이상 필터를 통과한 모의 매수 후보를 반환합니다."""
     if universe_df is None or universe_df.empty:
         return pd.DataFrame()
     scored = score_strategies(universe_df, "매수2국면", min_rs=60, max_pullback=12.0, strict_filter=True)
@@ -2082,9 +2089,16 @@ elif st.session_state["view"] == "스크리너":
             )
 
         base_df = universe_df if mkt_opt == "전체" else universe_df[universe_df["시장"] == mkt_opt]
-        scored = score_strategies(base_df, strat, min_rs=min_rs, max_pullback=max_pb, strict_filter=strict_opt)
+        scored = score_strategies(
+            base_df,
+            strat,
+            min_rs=min_rs,
+            max_pullback=max_pb,
+            strict_filter=strict_opt,
+            min_trade_val_eok=SCREENER_MIN_TRADE_VAL_EOK,
+        )
 
-        st.markdown(f"검색 결과: **{len(scored)}종목**")
+        st.markdown(f"검색 결과: **{len(scored)}종목** (하루 거래대금 {int(SCREENER_MIN_TRADE_VAL_EOK)}억 이상 기준)")
         if scored.empty:
             st.info("조건을 충족하는 종목이 없습니다. 슬라이더 잠금을 해제하고 조건을 완화해 보세요.")
         else:
@@ -2362,7 +2376,7 @@ elif st.session_state["view"] == "연구":
         with tab_sim:
             st.caption(
                 f"매매 규칙: **종목당 {SIM_CAPITAL_PER_STOCK:,}원 매수** · **손절 {SIM_STOP_LOSS_PCT:.0f}% / 익절 +{SIM_TAKE_PROFIT_PCT:.0f}% 자동 청산** · "
-                f"**최대 {SIM_MAX_STOCKS}종목** · 매수 대상 필터: **시총 5,000억 이상 & 하루 거래대금 100억 이상**"
+                f"**최대 {SIM_MAX_STOCKS}종목** · 매수 대상 필터: **시총 5,000억 이상 & 하루 거래대금 {int(SIM_MIN_TRADE_VAL_EOK)}억 이상**"
             )
 
             sim_entries = st.session_state.get("sim_journal", [])
@@ -2401,7 +2415,7 @@ elif st.session_state["view"] == "연구":
                     use_container_width=True,
                 ):
                     if candidates_df.empty:
-                        st.warning("현재 시총 5천억 이상 & 거래대금 100억 이상인 매수2국면 후보 종목이 없습니다.")
+                        st.warning(f"현재 시총 5천억 이상 & 거래대금 {int(SIM_MIN_TRADE_VAL_EOK)}억 이상인 매수2국면 후보 종목이 없습니다.")
                     else:
                         existing_keys = {(str(e["code"]), str(e["buy_date"])) for e in sim_entries}
                         added_cnt = 0
@@ -2448,13 +2462,13 @@ elif st.session_state["view"] == "연구":
 
             add_col, del_col = st.columns([1.45, 1.0])
             with add_col:
-                with st.expander("➕ 종목 개별 추가 (시총 5천억↑ · 거래대금 100억↑)", expanded=False):
+                with st.expander(f"➕ 종목 개별 추가 (시총 5천억↑ · 거래대금 {int(SIM_MIN_TRADE_VAL_EOK)}억↑)", expanded=False):
                     if len(sim_entries) >= SIM_MAX_STOCKS:
                         st.warning(f"최대 {SIM_MAX_STOCKS}종목까지 등록할 수 있습니다. 기존 종목을 삭제한 뒤 추가해 주세요.")
                     else:
                         pool_mode = st.radio(
                             "후보 범위",
-                            ["매수2국면 조건 충족 종목", "전체 필터 통과 종목 (시총 5천억↑·거래대금 100억↑)"],
+                            ["매수2국면 조건 충족 종목", f"전체 필터 통과 종목 (시총 5천억↑·거래대금 {int(SIM_MIN_TRADE_VAL_EOK)}억↑)"],
                             horizontal=True,
                             key="sim_pool_mode",
                         )
@@ -2552,7 +2566,7 @@ elif st.session_state["view"] == "연구":
             else:
                 st.dataframe(sim_df, use_container_width=True, hide_index=True)
 
-            with st.expander(f"📋 현재 매수2국면 모의매수 후보 목록 ({len(candidates_df)}종목 · 시총 5천억↑ & 거래대금 100억↑)", expanded=False):
+            with st.expander(f"📋 현재 매수2국면 모의매수 후보 목록 ({len(candidates_df)}종목 · 시총 5천억↑ & 거래대금 {int(SIM_MIN_TRADE_VAL_EOK)}억↑)", expanded=False):
                 if candidates_df.empty:
                     st.caption("현재 필터 조건을 충족하는 종목이 없습니다.")
                 else:
