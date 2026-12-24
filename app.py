@@ -258,6 +258,91 @@ st.markdown(
     .blog-link-btn:hover {
         opacity: 0.86;
     }
+    .bt-card {
+        background: #ffffff;
+        border: 1px solid #e5e8eb;
+        border-radius: 16px;
+        padding: 22px 26px;
+        box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+        margin: 10px 0 18px 0;
+        color: #111827;
+    }
+    .bt-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 10px;
+        margin-bottom: 20px;
+        flex-wrap: wrap;
+    }
+    .bt-title {
+        display: inline-flex;
+        align-items: center;
+        gap: 9px;
+        font-size: 1.15rem;
+        font-weight: 800;
+        color: #111827;
+        letter-spacing: -0.3px;
+    }
+    .bt-icon {
+        width: 18px;
+        height: 14px;
+        border: 1.5px solid #9ca3af;
+        border-radius: 3px;
+        background: repeating-linear-gradient(
+            -45deg,
+            #d1d5db,
+            #d1d5db 2px,
+            #ffffff 2px,
+            #ffffff 5px
+        );
+        display: inline-block;
+    }
+    .bt-period {
+        font-size: 0.92rem;
+        font-weight: 600;
+        color: #6b7280;
+        font-variant-numeric: tabular-nums;
+    }
+    .bt-grid {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 16px;
+    }
+    .bt-lbl {
+        font-size: 0.92rem;
+        font-weight: 600;
+        color: #6b7280;
+        margin-bottom: 6px;
+    }
+    .bt-val-lg {
+        font-size: 2.05rem;
+        font-weight: 900;
+        letter-spacing: -0.6px;
+        line-height: 1.15;
+        font-variant-numeric: tabular-nums;
+    }
+    .bt-val-md {
+        font-size: 1.4rem;
+        font-weight: 800;
+        letter-spacing: -0.4px;
+        color: #111827;
+        line-height: 1.2;
+        font-variant-numeric: tabular-nums;
+    }
+    .bt-divider {
+        border: none;
+        border-top: 1px solid #f1f5f9;
+        margin: 20px 0 18px 0;
+    }
+    .bt-pos { color: #b91c1c; }
+    .bt-neg { color: #2563eb; }
+    .bt-neu { color: #111827; }
+    @media (max-width: 640px) {
+        .bt-card { padding: 16px 16px; }
+        .bt-val-lg { font-size: 1.45rem; }
+        .bt-val-md { font-size: 1.12rem; }
+    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -1929,6 +2014,12 @@ def run_buy2_backtest(
         "unrealized_pnl": 0,
         "avg_ret_pct": 0.0,
         "max_concurrent_used": 0,
+        "base_capital": 0,
+        "cum_return_pct": 0.0,
+        "mdd_pct": 0.0,
+        "cagr_pct": 0.0,
+        "payoff_ratio": 0.0,
+        "period_label": "",
     }
     if universe_df is None or universe_df.empty or not hist_map:
         return pd.DataFrame(), pd.DataFrame(), empty_stats
@@ -2230,6 +2321,42 @@ def run_buy2_backtest(
 
     closed_cnt = tp_cnt + sl_cnt
     win_all_cnt = int((trades_df["수익금(원)"] > 0).sum())
+    total_pnl = realized_pnl + unrealized_pnl
+
+    # 기준 운용자본 (최대 동시 보유 한도 기준, 제한 없음이면 실제 최대 동시 보유 종목 수 기준)
+    slots_for_cap = max_concurrent if max_concurrent > 0 else max(1, max_concurrent_used)
+    base_capital = max(capital_per_stock, slots_for_cap * capital_per_stock)
+    cum_return_pct = (total_pnl / base_capital) * 100.0 if base_capital > 0 else 0.0
+
+    # 최대 낙폭(MDD, %) 계산
+    mdd_pct = 0.0
+    if not eq_df.empty and base_capital > 0:
+        eq_vals = base_capital + eq_df["누적수익금(원)"].astype(float)
+        peaks = eq_vals.cummax()
+        dds = (eq_vals - peaks) / peaks.replace(0, np.nan) * 100.0
+        if not dds.dropna().empty:
+            mdd_pct = min(0.0, float(dds.min()))
+
+    # 연평균 수익률(CAGR, %) 및 기간 라벨 계산
+    actual_start = sorted_dates[0] if sorted_dates else start_ts
+    actual_end = sorted_dates[-1] if sorted_dates else end_ts
+    days_span = max(1, (actual_end - actual_start).days)
+    years_span = days_span / 365.25
+    period_label = f"{actual_start.strftime('%y.%m')} ~ {actual_end.strftime('%y.%m')} ({years_span:.1f}년)"
+
+    final_mult = max(0.01, 1.0 + cum_return_pct / 100.0)
+    if years_span >= 0.25:
+        cagr_pct = (final_mult ** (1.0 / years_span) - 1.0) * 100.0
+    else:
+        cagr_pct = cum_return_pct
+
+    # 평균 이익 ÷ 평균 손실 (손익비)
+    win_rets = trades_df.loc[trades_df["수익률(%)"] > 0, "수익률(%)"]
+    loss_rets = trades_df.loc[trades_df["수익률(%)"] < 0, "수익률(%)"]
+    avg_win = float(win_rets.mean()) if not win_rets.empty else 0.0
+    avg_loss = abs(float(loss_rets.mean())) if not loss_rets.empty else 0.0
+    payoff_ratio = (avg_win / avg_loss) if avg_loss > 0 else (avg_win if avg_win > 0 else 0.0)
+
     stats = {
         "total_trades": len(trades_df),
         "closed_trades": closed_cnt,
@@ -2238,11 +2365,17 @@ def run_buy2_backtest(
         "hold_cnt": hold_cnt,
         "win_rate_closed": round((tp_cnt / closed_cnt * 100.0), 1) if closed_cnt > 0 else 0.0,
         "win_rate_all": round((win_all_cnt / len(trades_df) * 100.0), 1) if len(trades_df) > 0 else 0.0,
-        "total_pnl": realized_pnl + unrealized_pnl,
+        "total_pnl": total_pnl,
         "realized_pnl": realized_pnl,
         "unrealized_pnl": unrealized_pnl,
         "avg_ret_pct": round(float(trades_df["수익률(%)"].mean()), 2),
         "max_concurrent_used": max_concurrent_used,
+        "base_capital": int(base_capital),
+        "cum_return_pct": round(cum_return_pct, 1),
+        "mdd_pct": round(mdd_pct, 1),
+        "cagr_pct": round(cagr_pct, 1),
+        "payoff_ratio": round(payoff_ratio, 2),
+        "period_label": period_label,
     }
     return trades_df, eq_df, stats
 
@@ -3376,27 +3509,75 @@ elif st.session_state["view"] == "연구":
             if bt_trades_df.empty:
                 st.info("지정한 기간과 조건에서 발생한 매수2국면 매매 신호가 없습니다.")
             else:
-                bm1, bm2, bm3, bm4 = st.columns(4)
-                bm1.metric(
-                    "확정 청산 승률",
-                    f"{bt_stat['win_rate_closed']:.1f}%",
-                    delta=f"전체 포함 승률 {bt_stat['win_rate_all']:.1f}%",
+                # 요청 이미지 스타일의 백테스트 요약 카드
+                cum_ret = bt_stat["cum_return_pct"]
+                cum_cls = "bt-pos" if cum_ret >= 0 else "bt-neg"
+                win_disp = bt_stat["win_rate_closed"] if bt_stat["closed_trades"] > 0 else bt_stat["win_rate_all"]
+                cagr_v = bt_stat["cagr_pct"]
+                payoff_txt = f"{bt_stat['payoff_ratio']:.2f}배" if bt_stat["payoff_ratio"] > 0 else "-"
+
+                st.markdown(
+                    f"""
+                    <div class="bt-card">
+                        <div class="bt-head">
+                            <div class="bt-title">
+                                <span class="bt-icon"></span>
+                                <span>백테스트</span>
+                            </div>
+                            <div class="bt-period">{bt_stat['period_label']}</div>
+                        </div>
+                        <div class="bt-grid">
+                            <div>
+                                <div class="bt-lbl">누적 수익률</div>
+                                <div class="bt-val-lg {cum_cls}">{cum_ret:+.1f}%</div>
+                            </div>
+                            <div>
+                                <div class="bt-lbl">최대 낙폭(MDD)</div>
+                                <div class="bt-val-lg bt-neg">{bt_stat['mdd_pct']:.1f}%</div>
+                            </div>
+                            <div>
+                                <div class="bt-lbl">승률</div>
+                                <div class="bt-val-lg bt-neu">{win_disp:.1f}%</div>
+                            </div>
+                        </div>
+                        <hr class="bt-divider" />
+                        <div class="bt-grid">
+                            <div>
+                                <div class="bt-lbl">연평균(CAGR)</div>
+                                <div class="bt-val-md">{cagr_v:+.1f}%</div>
+                            </div>
+                            <div>
+                                <div class="bt-lbl">거래 수</div>
+                                <div class="bt-val-md">{bt_stat['total_trades']:,}건</div>
+                            </div>
+                            <div>
+                                <div class="bt-lbl">평균 이익÷평균 손실</div>
+                                <div class="bt-val-md">{payoff_txt}</div>
+                            </div>
+                        </div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
                 )
-                bm2.metric(
+
+                # 총 수익금 · 실현/평가 손익 보조 요약
+                bm1, bm2, bm3 = st.columns(3)
+                bm1.metric(
                     "총 누적 수익금",
                     f"{bt_stat['total_pnl']:+,}원",
-                    delta=f"실현 {bt_stat['realized_pnl']:+,}원 / 평가 {bt_stat['unrealized_pnl']:+,}원",
-                )
-                bm3.metric(
-                    "총 매매 건수",
-                    f"{bt_stat['total_trades']}건",
-                    delta=f"익절 {bt_stat['tp_cnt']} · 손절 {bt_stat['sl_cnt']} · 보유 {bt_stat['hold_cnt']}",
+                    delta=f"기준 자본 {bt_stat['base_capital']:,}원",
                     delta_color="off",
                 )
-                bm4.metric(
-                    "건당 평균 수익률",
-                    f"{bt_stat['avg_ret_pct']:+.2f}%",
-                    delta=f"최대 동시 보유 {bt_stat['max_concurrent_used']}종목",
+                bm2.metric(
+                    "실현 / 평가 수익금",
+                    f"실현 {bt_stat['realized_pnl']:+,}원",
+                    delta=f"기간말 평가 {bt_stat['unrealized_pnl']:+,}원",
+                    delta_color="off",
+                )
+                bm3.metric(
+                    "청산 현황",
+                    f"익절 {bt_stat['tp_cnt']} · 손절 {bt_stat['sl_cnt']}",
+                    delta=f"기간말 보유 {bt_stat['hold_cnt']}건 (최대 동시 {bt_stat['max_concurrent_used']}종목)",
                     delta_color="off",
                 )
 
