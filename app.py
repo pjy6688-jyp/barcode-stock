@@ -44,7 +44,7 @@ SCHEDULED_UPDATE_TIMES = [
     (18, 0),
     (20, 5),
 ]
-CACHE_SCHEMA_VER = "v4_full_restore"
+CACHE_SCHEMA_VER = "v5_restore_home_and_hist"
 
 # 매수2국면 모의 매매일지 상수
 SIM_JOURNAL_FILE = "buy2_sim_journal.json"
@@ -712,37 +712,44 @@ def build_intraday_sparkline_svg(prices: list[float], prev_close: float, width: 
 
 @st.cache_data(ttl=86400, show_spinner=False)
 def load_futures_data(refresh_slot: str) -> dict:
-    """코스피200 선물 · 코스닥150 선물 실시간 시세 수집"""
+    """코스피200 선물 · 코스닥150 선물 실시간 시세 및 등락률 수집"""
     result = {
         "kospi200": {"name": "코스피200 선물", "price": 0.0, "diff": 0.0, "pct": 0.0, "status": "연동 대기"},
         "kosdaq150": {"name": "코스닥150 선물", "price": 0.0, "diff": 0.0, "pct": 0.0, "status": "연동 대기"},
     }
-    # 네이버 금융 선물 페이지 파싱 시도
-    try:
-        raw = _http_get_bytes("https://finance.naver.com/sise/sise_index.naver?code=KPI200", timeout=5)
-        if raw:
-            html = raw.decode("euc-kr", errors="ignore")
-            m = re.search(r'id="now_value"[^>]*>([0-9,\.]+)<', html)
-            if m:
-                val = _parse_float(m.group(1))
-                if val > 10:
-                    result["kospi200"]["price"] = val
-                    result["kospi200"]["status"] = "실시간 연동"
-    except Exception:
-        pass
 
-    try:
-        raw = _http_get_bytes("https://finance.naver.com/sise/sise_index.naver?code=KQ150", timeout=5)
-        if raw:
-            html = raw.decode("euc-kr", errors="ignore")
-            m = re.search(r'id="now_value"[^>]*>([0-9,\.]+)<', html)
-            if m:
-                val = _parse_float(m.group(1))
+    for key, code in (("kospi200", "KPI200"), ("kosdaq150", "KQ150")):
+        # 1) 네이버 모바일 basic JSON API
+        try:
+            j = _http_get_json(f"https://m.stock.naver.com/api/index/{code}/basic", timeout=5)
+            if j and j.get("closePrice"):
+                val = _parse_float(j.get("closePrice"))
+                diff = _parse_float(j.get("compareToPreviousClosePrice"))
+                pct = _parse_float(j.get("fluctuationsRatio"))
+                dir_code = str((j.get("compareToPreviousPrice") or {}).get("code", ""))
+                if dir_code in ("4", "5") and diff > 0:
+                    diff = -diff
+                if dir_code in ("4", "5") and pct > 0:
+                    pct = -pct
                 if val > 10:
-                    result["kosdaq150"]["price"] = val
-                    result["kosdaq150"]["status"] = "실시간 연동"
-    except Exception:
-        pass
+                    result[key].update({"price": val, "diff": diff, "pct": pct, "status": "실시간 연동"})
+                    continue
+        except Exception:
+            pass
+
+        # 2) 네이버 PC 지수 페이지 백업
+        try:
+            raw = _http_get_bytes(f"https://finance.naver.com/sise/sise_index.naver?code={code}", timeout=5)
+            if raw:
+                html = raw.decode("euc-kr", errors="ignore")
+                m = re.search(r'id="now_value"[^>]*>([0-9,\.]+)<', html)
+                if m:
+                    val = _parse_float(m.group(1))
+                    if val > 10:
+                        result[key]["price"] = val
+                        result[key]["status"] = "실시간 연동"
+        except Exception:
+            pass
 
     return result
 
@@ -930,9 +937,9 @@ def _fetch_single_stock_ohlcv(
         if kdf is not None and len(kdf) >= 60:
             return kdf
 
-    # 네이버 fchart XML (해외 클라우드에서도 가장 빠르고 안정적)
+    # 네이버 fchart XML (해외 클라우드에서도 가장 빠르고 안정적 - 6개월/1년 과거 패턴 분석용 550일 확보)
     try:
-        url = f"https://fchart.stock.naver.com/sise.nhn?symbol={code}&timeframe=day&count=300&requestType=0"
+        url = f"https://fchart.stock.naver.com/sise.nhn?symbol={code}&timeframe=day&count=550&requestType=0"
         raw = _http_get_bytes(url, timeout=6)
         if raw:
             txt = raw.decode("euc-kr", errors="ignore")
@@ -972,7 +979,7 @@ def _fetch_single_stock_ohlcv(
 
     # Yahoo Finance 백업
     suffix = ".KS" if market == "KOSPI" else ".KQ"
-    return _fetch_yahoo_daily(f"{code}{suffix}", days=320)
+    return _fetch_yahoo_daily(f"{code}{suffix}", days=550)
 
 
 def _detect_buy2_phase(df: pd.DataFrame) -> dict:
@@ -1116,7 +1123,7 @@ def _build_universe_dataset(
     use_kiwoom: bool = False,
 ) -> tuple[pd.DataFrame, dict, float]:
     """400종목 일봉을 병렬 수집하고 지표·RS·시장 체력(Breadth)을 계산합니다."""
-    start_str = (datetime.now(KST) - timedelta(days=430)).strftime("%Y-%m-%d")
+    start_str = (datetime.now(KST) - timedelta(days=800)).strftime("%Y-%m-%d")
     hist_map: dict[str, pd.DataFrame] = {}
     records = []
 
@@ -1348,6 +1355,97 @@ def build_breadth_chart(universe_df: pd.DataFrame) -> go.Figure:
         plot_bgcolor="rgba(0,0,0,0)",
         paper_bgcolor="rgba(0,0,0,0)",
     )
+    return fig
+
+
+def build_index_regime_chart(df: pd.DataFrame, name: str) -> go.Figure:
+    """코스피/코스닥 최근 1년 종가 + 20EMA/50SMA/150SMA + 국면(상승/중립/하락) 추세 차트"""
+    fig = go.Figure()
+    if df is None or len(df) < 30:
+        fig.update_layout(height=300, margin=dict(l=20, r=20, t=36, b=20))
+        return fig
+
+    sub = df.tail(180).copy()
+    close = df["Close"].astype(float)
+    sub["EMA20"] = close.ewm(span=20, adjust=False).mean().reindex(sub.index)
+    sub["SMA50"] = close.rolling(50).mean().reindex(sub.index)
+    sub["SMA150"] = close.rolling(min(150, len(df))).mean().reindex(sub.index)
+    x_lbls = [d.strftime("%Y-%m-%d") for d in sub.index]
+
+    fig.add_trace(
+        go.Candlestick(
+            x=x_lbls,
+            open=sub["Open"],
+            high=sub["High"],
+            low=sub["Low"],
+            close=sub["Close"],
+            increasing_line_color="#e11d48",
+            decreasing_line_color="#2563eb",
+            name=name,
+        )
+    )
+    fig.add_trace(go.Scatter(x=x_lbls, y=sub["EMA20"], mode="lines", name="20EMA", line=dict(color="#10b981", width=1.6)))
+    fig.add_trace(go.Scatter(x=x_lbls, y=sub["SMA50"], mode="lines", name="50SMA", line=dict(color="#2563eb", width=1.6)))
+    fig.add_trace(go.Scatter(x=x_lbls, y=sub["SMA150"], mode="lines", name="150SMA", line=dict(color="#8b5cf6", width=1.4, dash="dot")))
+
+    fig.update_layout(
+        title=dict(text=f"{name} 일봉 추세 (최근 180거래일)", font=dict(size=14)),
+        height=320,
+        xaxis_rangeslider_visible=False,
+        margin=dict(l=12, r=12, t=40, b=16),
+        legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="right", x=1),
+        hovermode="x unified",
+    )
+    fig.update_xaxes(type="category", nticks=6)
+    return fig
+
+
+def build_breadth_history_chart(hist_map: dict, days: int = 60) -> go.Figure:
+    """최근 60거래일간 400종목 중 50일 이동평균선 상회 비율(%) 일별 추이 차트"""
+    fig = go.Figure()
+    if not hist_map:
+        fig.update_layout(height=270, margin=dict(l=20, r=20, t=35, b=20))
+        return fig
+
+    series_list = []
+    for df in hist_map.values():
+        if df is None or len(df) < 60:
+            continue
+        c = df["Close"].astype(float)
+        ma50 = c.rolling(50).mean()
+        above = (c > ma50).astype(float).tail(days)
+        series_list.append(above)
+
+    if not series_list:
+        fig.update_layout(height=270, margin=dict(l=20, r=20, t=35, b=20))
+        return fig
+
+    mat = pd.concat(series_list, axis=1).sort_index().tail(days)
+    pct_s = (mat.mean(axis=1) * 100.0).dropna()
+    x_lbls = [d.strftime("%Y-%m-%d") for d in pct_s.index]
+
+    fig.add_trace(
+        go.Scatter(
+            x=x_lbls,
+            y=pct_s.values.round(1),
+            mode="lines",
+            fill="tozeroy",
+            line=dict(color="#4f46e5", width=2.2),
+            fillcolor="rgba(79, 70, 229, 0.12)",
+            name="50일선 상회 비율(%)",
+        )
+    )
+    fig.add_hline(y=50, line_dash="dot", line_color="#94a3b8")
+    fig.update_layout(
+        title="일별 시장 체력 추이 (최근 60거래일 · 50일선 상회 %)",
+        yaxis=dict(range=[0, 105], title="%"),
+        height=270,
+        margin=dict(l=30, r=20, t=45, b=30),
+        plot_bgcolor="rgba(0,0,0,0)",
+        paper_bgcolor="rgba(0,0,0,0)",
+        hovermode="x unified",
+    )
+    fig.update_xaxes(type="category", nticks=6)
     return fig
 
 
@@ -1833,23 +1931,116 @@ def search_similar_shapes(
     return results[:12]
 
 
-# -----------------------------------------------------------------------------
-# 11. 세션 상태 초기화
-# -----------------------------------------------------------------------------
-if "view" not in st.session_state:
-    st.session_state["view"] = "시장 상황"
-if "is_unlocked" not in st.session_state:
-    st.session_state["is_unlocked"] = False
-if "research_memo" not in st.session_state:
-    st.session_state["research_memo"] = "오늘 시장 주도주 및 매매 복기 메모를 자유롭게 기록하세요."
-if "sim_journal" not in st.session_state:
-    st.session_state["sim_journal"] = load_sim_journal_file()
-if "chart_zoom_lock" not in st.session_state:
-    st.session_state["chart_zoom_lock"] = True
-if "scr_slider_lock" not in st.session_state:
-    st.session_state["scr_slider_lock"] = True
-if "shape_slider_lock" not in st.session_state:
-    st.session_state["shape_slider_lock"] = True
+def search_historical_similar_shapes(
+    hist_map: dict,
+    universe_df: pd.DataFrame,
+    template: np.ndarray,
+    period: int,
+    vol_weight: float,
+    min_volat: float,
+    min_tv_eok: float,
+    market_filter: str,
+) -> tuple[list[dict], dict]:
+    """
+    과거 전체 일봉 구간에서 그린 모양과 유사했던 시점을 탐색하고,
+    해당 시점 이후 +20일(1개월) · +60일(3개월) · +120일(6개월) · +240일(1년) 승률과 평균 수익률을 계산합니다.
+    """
+    t_std = np.std(template)
+    if t_std < 1e-8 or universe_df is None or universe_df.empty:
+        return [], {}
+    t_norm = (template - np.mean(template)) / t_std
+
+    matches = []
+    step = max(10, period // 3)
+
+    for _, row in universe_df.iterrows():
+        if market_filter != "전체" and row["시장"] != market_filter:
+            continue
+        if float(row["20일거래대금(억)"]) < min_tv_eok:
+            continue
+        code = str(row["코드"])
+        df = hist_map.get(code)
+        if df is None or len(df) < period + 25:
+            continue
+
+        closes = df["Close"].values.astype(float)
+        vols = df["Volume"].values.astype(float)
+        dates = df.index
+        n_len = len(closes)
+        max_start = n_len - period - 20
+        if max_start <= 0:
+            continue
+
+        best_item = None
+        for s in range(0, max_start + 1, step):
+            seg_p = closes[s : s + period]
+            mn, mx = float(np.min(seg_p)), float(np.max(seg_p))
+            volat = ((mx - mn) / mn * 100.0) if mn > 0 else 0.0
+            if volat < min_volat:
+                continue
+            p_std = np.std(seg_p)
+            if p_std < 1e-8:
+                continue
+            p_norm = (seg_p - np.mean(seg_p)) / p_std
+            corr = float(np.mean(t_norm * p_norm))
+            price_sim = max(0.0, min(100.0, (corr + 1.0) / 2.0 * 100.0))
+
+            seg_tv = seg_p * vols[s : s + period]
+            half = max(1, period // 2)
+            tv_ratio = float(np.mean(seg_tv[half:])) / max(1.0, float(np.mean(seg_tv[:half])))
+            vol_sim = min(100.0, tv_ratio * 55.0)
+            total_sim = (1.0 - vol_weight) * price_sim + vol_weight * vol_sim
+
+            if best_item is None or total_sim > best_item["유사도(%)"]:
+                end_i = s + period - 1
+                base_p = closes[end_i]
+                if base_p <= 0:
+                    continue
+
+                def _fwd_ret(days_ahead: int):
+                    if end_i + days_ahead < n_len:
+                        return round(((closes[end_i + days_ahead] - base_p) / base_p) * 100.0, 2)
+                    return None
+
+                fwd_end = min(n_len, end_i + 1 + 120)
+                best_item = {
+                    "코드": code,
+                    "종목명": row["종목명"],
+                    "시장": row["시장"],
+                    "기준일": dates[end_i].strftime("%Y-%m-%d"),
+                    "유사도(%)": round(total_sim, 1),
+                    "변동폭(%)": round(volat, 1),
+                    "ret_1m": _fwd_ret(20),
+                    "ret_3m": _fwd_ret(60),
+                    "ret_6m": _fwd_ret(120),
+                    "ret_1y": _fwd_ret(240),
+                    "pat_df": df.iloc[s : end_i + 1],
+                    "fwd_df": df.iloc[end_i:fwd_end],
+                }
+
+        if best_item is not None and best_item["유사도(%)"] >= 62.0:
+            matches.append(best_item)
+
+    matches.sort(key=lambda x: x["유사도(%)"], reverse=True)
+    top_pool = matches[:60]
+
+    def _agg(field: str) -> dict:
+        vals = [m[field] for m in top_pool if m[field] is not None]
+        if not vals:
+            return {"count": 0, "avg": None, "win_rate": None}
+        avg_v = round(float(np.mean(vals)), 2)
+        win_r = round(float(sum(1 for v in vals if v > 0) / len(vals) * 100.0), 1)
+        return {"count": len(vals), "avg": avg_v, "win_rate": win_r}
+
+    stats = {
+        "m1": _agg("ret_1m"),
+        "m3": _agg("ret_3m"),
+        "m6": _agg("ret_6m"),
+        "y1": _agg("ret_1y"),
+        "total_samples": len(top_pool),
+    }
+    return top_pool[:12], stats
+
 
 # -----------------------------------------------------------------------------
 # 12. 상단 네비게이션 바 (이전 관리자 로그인 🔒 방식 유지)
@@ -1979,7 +2170,11 @@ def render_futures_block(f_data: dict) -> None:
     for col, key in ((fc1, "kospi200"), (fc2, "kosdaq150")):
         item = f_data.get(key, {})
         val = float(item.get("price", 0.0))
+        diff = float(item.get("diff", 0.0))
+        pct = float(item.get("pct", 0.0))
         val_txt = f"{val:,.2f}" if val > 0 else "장중 데이터 대기"
+        chg_cls = "mkt-chg-up" if pct >= 0 else "mkt-chg-down"
+        chg_html = f'<span class="{chg_cls}">{diff:+.2f} ({pct:+.2f}%)</span>' if val > 0 else ""
         with col:
             st.markdown(
                 f"""
@@ -1988,7 +2183,10 @@ def render_futures_block(f_data: dict) -> None:
                         <div class="mkt-title">{item.get('name', key)}</div>
                         <span style="font-size:0.82rem; color:#6b7280; font-weight:600;">최근월물 ({item.get('status', '연동')})</span>
                     </div>
-                    <div class="mkt-price" style="font-size:1.65rem;">{val_txt}</div>
+                    <div style="display:flex; align-items:baseline; gap:8px; flex-wrap:wrap;">
+                        <span class="mkt-price" style="font-size:1.75rem;">{val_txt}</span>
+                        {chg_html}
+                    </div>
                 </div>
                 """,
                 unsafe_allow_html=True,
@@ -2008,14 +2206,50 @@ if st.session_state["view"] == "시장 상황":
     with c2:
         render_index_card("코스닥", "KOSDAQ", kosdaq_df, refresh_slot)
 
+    # 지수 추세 일봉 차트 (아침 버전 복원)
+    ch1, ch2 = st.columns(2)
+    with ch1:
+        render_chart(build_index_regime_chart(kospi_df, "코스피"), key="home_kospi_regime_chart")
+    with ch2:
+        render_chart(build_index_regime_chart(kosdaq_df, "코스닥"), key="home_kosdaq_regime_chart")
+
     render_futures_block(fut_data)
 
     st.markdown(
         '<div class="sec-head"><span class="sec-title">시장 체력</span>'
-        '<span class="sec-sub">400종목 50일선 상회 비율</span></div>',
+        '<span class="sec-sub">400종목 50일선 상회 비율 및 일별 추이</span></div>',
         unsafe_allow_html=True,
     )
-    render_chart(build_breadth_chart(universe_df), key="breadth_chart_main")
+    if not universe_df.empty:
+        up_cnt = int((universe_df["등락률(%)"] > 0).sum())
+        dn_cnt = int((universe_df["등락률(%)"] < 0).sum())
+        flat_cnt = len(universe_df) - up_cnt - dn_cnt
+        bm1, bm2, bm3, bm4 = st.columns(4)
+        bm1.metric("전체 50일선 상회", f"{breadth_pct:.1f}%")
+        bm2.metric("상승 종목", f"{up_cnt}개", delta=f"{up_cnt / max(1, len(universe_df)) * 100:.1f}%")
+        bm3.metric("하락 종목", f"{dn_cnt}개", delta=f"-{dn_cnt / max(1, len(universe_df)) * 100:.1f}%", delta_color="inverse")
+        bm4.metric("보합 종목", f"{flat_cnt}개")
+
+    bc1, bc2 = st.columns([1.0, 1.35])
+    with bc1:
+        render_chart(build_breadth_chart(universe_df), key="breadth_chart_main")
+    with bc2:
+        render_chart(build_breadth_history_chart(hist_map, days=60), key="breadth_hist_main")
+
+    # 오늘의 시장 주도주 TOP 10 요약
+    if not universe_df.empty:
+        st.markdown(
+            '<div class="sec-head"><span class="sec-title">오늘의 주도주 TOP 10</span>'
+            '<span class="sec-sub">거래대금 50억 이상 · RS 상대강도 상위</span></div>',
+            unsafe_allow_html=True,
+        )
+        leaders_df = (
+            universe_df[universe_df["20일거래대금(억)"] >= SCREENER_MIN_TRADE_VAL_EOK]
+            .sort_values(by=["RS", "20일거래대금(억)"], ascending=False)
+            .head(10)
+        )
+        lead_cols = [c for c in ["코드", "종목명", "시장", "시총(조)", "현재가", "등락률(%)", "RS", "3개월(%)", "20일거래대금(억)"] if c in leaders_df.columns]
+        st.dataframe(leaders_df[lead_cols], use_container_width=True, hide_index=True)
 
 
 # -----------------------------------------------------------------------------
@@ -2264,6 +2498,12 @@ elif st.session_state["view"] == "차트모양 검색기":
     with sc4:
         sh_min_tv = st.number_input("최소 20일 거래대금 (억)", min_value=0.0, value=50.0, step=10.0, key="shape_min_tv")
 
+    do_hist_search = st.checkbox(
+        "과거 전체도 검색 (최근 1개월 · 3개월 · 6개월 · 1년치 승률 및 수익률 분석)",
+        value=True,
+        key="shape_hist_toggle",
+    )
+
     tpl = generate_shape_template(preset, sh_period)
     tpl_fig = go.Figure()
     tpl_fig.add_trace(go.Scatter(y=tpl, mode="lines", line=dict(color="#e11d48", width=3), name=preset))
@@ -2280,10 +2520,10 @@ elif st.session_state["view"] == "차트모양 검색기":
         hist_map, universe_df, tpl, sh_period, sh_vw, float(sh_min_v), float(sh_min_tv), sh_mkt
     )
 
+    st.markdown(f"##### 📍 오늘({latest_date}) 비슷한 종목 — 상위 **{len(matches)}종목**")
     if not matches:
         st.info("조건에 맞는 유사 차트 종목이 없습니다.")
     else:
-        st.markdown(f"유사도 상위 **{len(matches)}종목**")
         cols_sh = st.columns(2)
         for i, m in enumerate(matches):
             sub_df = m["df"]
@@ -2304,6 +2544,66 @@ elif st.session_state["view"] == "차트모양 검색기":
             sfig.update_xaxes(type="category", nticks=4)
             with cols_sh[i % 2]:
                 render_chart(sfig, key=f"shape_match_{m['코드']}_{i}")
+
+    # 과거 유사 구간 1개월 · 3개월 · 6개월 · 1년 승률 및 수익률 분석 복원
+    if do_hist_search:
+        st.markdown("---")
+        hist_matches, hist_stats = search_historical_similar_shapes(
+            hist_map, universe_df, tpl, sh_period, sh_vw, float(sh_min_v), float(sh_min_tv), sh_mkt
+        )
+        st.markdown(f"##### 📊 과거에 비슷했던 구간 & 이후 승률·수익률 분석 (유사 표본 {hist_stats.get('total_samples', 0)}건)")
+
+        if not hist_matches:
+            st.info("과거 구간 중 조건에 맞는 유사 패턴 표본이 부족합니다. 최소 변동폭이나 거래대금 조건을 낮춰보세요.")
+        else:
+            hk1, hk2, hk3, hk4 = st.columns(4)
+            for col, h_key, h_lbl in (
+                (hk1, "m1", "+1개월 (20거래일)"),
+                (hk2, "m3", "+3개월 (60거래일)"),
+                (hk3, "m6", "+6개월 (120거래일)"),
+                (hk4, "y1", "+1년 (240거래일)"),
+            ):
+                st_info = hist_stats.get(h_key, {})
+                if st_info.get("count", 0) > 0:
+                    col.metric(
+                        h_lbl,
+                        f"승률 {st_info['win_rate']:.1f}%",
+                        delta=f"평균 {st_info['avg']:+.2f}% ({st_info['count']}건)",
+                    )
+                else:
+                    col.metric(h_lbl, "표본 부족", delta="데이터 대기", delta_color="off")
+
+            h_cols = st.columns(2)
+            for i, hm in enumerate(hist_matches):
+                pat_df = hm["pat_df"]
+                fwd_df = hm["fwd_df"]
+                x_pat = [d.strftime("%Y-%m-%d") for d in pat_df.index]
+                y_pat = pat_df["Close"].values.astype(float)
+                x_fwd = [d.strftime("%Y-%m-%d") for d in fwd_df.index]
+                y_fwd = fwd_df["Close"].values.astype(float)
+
+                is_up_fwd = (y_fwd[-1] >= y_fwd[0]) if len(y_fwd) >= 2 else True
+                fwd_color = "#e11d48" if is_up_fwd else "#2563eb"
+
+                r6_txt = f"6개월 {hm['ret_6m']:+.1f}%" if hm["ret_6m"] is not None else (
+                    f"3개월 {hm['ret_3m']:+.1f}%" if hm["ret_3m"] is not None else f"1개월 {hm['ret_1m']:+.1f}%"
+                )
+                r1y_txt = f" · 1년 {hm['ret_1y']:+.1f}%" if hm["ret_1y"] is not None else ""
+
+                hfig = go.Figure()
+                hfig.add_trace(go.Scatter(x=x_pat, y=y_pat, mode="lines", name="유사 구간", line=dict(color="#111827", width=2.2)))
+                if len(x_fwd) >= 2:
+                    hfig.add_trace(go.Scatter(x=x_fwd, y=y_fwd, mode="lines", name="이후 흐름", line=dict(color=fwd_color, width=2.2)))
+                hfig.add_vline(x=hm["기준일"], line_dash="dot", line_color="#94a3b8")
+                hfig.update_layout(
+                    title=f"{i+1}. {hm['종목명']} ({hm['기준일']}) · 유사도 {hm['유사도(%)']}% | {r6_txt}{r1y_txt}",
+                    height=265,
+                    margin=dict(l=12, r=12, t=40, b=16),
+                    legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="right", x=1),
+                )
+                hfig.update_xaxes(type="category", nticks=5)
+                with h_cols[i % 2]:
+                    render_chart(hfig, key=f"shape_hist_{hm['코드']}_{i}")
 
 
 # -----------------------------------------------------------------------------
