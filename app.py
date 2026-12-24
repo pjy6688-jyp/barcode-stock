@@ -55,7 +55,7 @@ SIM_MAX_STOCKS = 30
 SIM_MIN_MARCAP_TRIL = 0.5      # 시가총액 5,000억 이상 (0.5조)
 SIM_MIN_TRADE_VAL_EOK = 50.0   # 하루 거래대금 50억 이상
 SCREENER_MIN_TRADE_VAL_EOK = 50.0  # 스크리너 최소 거래대금 50억 이상
-DEFAULT_BLOG_URL = "https://blog.naver.com/"  # 본인 블로그 주소로 변경 가능 (또는 Secrets의 BLOG_URL 사용)
+DEFAULT_BLOG_URL = "https://blog.naver.com/pjy6688"
 
 HTTP_HEADERS = {
     "User-Agent": (
