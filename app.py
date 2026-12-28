@@ -35,16 +35,11 @@ st.set_page_config(
 
 KST = timezone(timedelta(hours=9))
 
-# 매일 한국시간(KST) 지정 6개 시각 자동 갱신 스케줄
+# 평일 한국시간(KST) 09:00 ~ 20:00 매 30분 단위 자동 갱신 스케줄
 SCHEDULED_UPDATE_TIMES = [
-    (9, 10),
-    (12, 0),
-    (15, 0),
-    (15, 30),
-    (18, 0),
-    (20, 5),
-]
-CACHE_SCHEMA_VER = "v6_holiday_mobile_fix"
+    (h, m) for h in range(9, 20) for m in (0, 30)
+] + [(20, 0)]
+CACHE_SCHEMA_VER = "v7_30min_refresh"
 
 # 한국 증시(KRX) 공식 휴장일 (공휴일 · 대체공휴일 · 연말 휴장일)
 KRX_HOLIDAYS = {
@@ -70,6 +65,14 @@ def is_krx_holiday(target_date: date) -> bool:
     if target_date.weekday() >= 5:
         return True
     return target_date.strftime("%Y-%m-%d") in KRX_HOLIDAYS
+
+
+def get_last_trading_day(ref_date: date) -> date:
+    """기준일 또는 직전 KRX 개장일(주말·공휴일 제외)을 반환합니다."""
+    d = ref_date
+    while is_krx_holiday(d):
+        d -= timedelta(days=1)
+    return d
 
 # 매수2국면 모의 매매일지 & 백테스트 상수
 SIM_JOURNAL_FILE = "buy2_sim_journal.json"
@@ -435,26 +438,47 @@ def get_blog_url() -> str:
 
 def get_refresh_slots() -> tuple[str, str]:
     """
-    현재 한국시간(KST) 기준으로 가장 최근 지난 정기 갱신 시각
-    (09:10 · 12:00 · 15:00 · 15:30 · 18:00 · 20:05)의 캐시 키와 표시 라벨을 반환합니다.
+    현재 한국시간(KST) 기준으로 평일 09:00 ~ 20:00 사이 30분 단위 갱신 슬롯 키와 라벨을 반환합니다.
+    주말·공휴일이나 개장 전(09:00 이전)에는 직전 거래일 마감 슬롯을 유지합니다.
     """
     now_kst = datetime.now(KST)
+    today = now_kst.date()
+
+    # 주말·공휴일에는 직전 거래일 20:00 마감 슬롯 고정
+    if is_krx_holiday(today):
+        chosen_dt = get_last_trading_day(today)
+        chosen_hm = SCHEDULED_UPDATE_TIMES[-1]
+        dt_str = chosen_dt.strftime("%Y-%m-%d")
+        tm_str = f"{chosen_hm[0]:02d}:{chosen_hm[1]:02d}"
+        return f"{dt_str}_{tm_str}_{CACHE_SCHEMA_VER}", f"{dt_str} {tm_str} 기준 (휴장일)"
+
     cur_hm = (now_kst.hour, now_kst.minute)
-    chosen_dt = now_kst.date()
+    chosen_dt = today
     chosen_hm = None
+    next_hm = None
 
     for h, m in SCHEDULED_UPDATE_TIMES:
         if cur_hm >= (h, m):
             chosen_hm = (h, m)
+        elif next_hm is None:
+            next_hm = (h, m)
 
+    # 09:00 개장 전에는 직전 거래일 마감 슬롯 유지
     if chosen_hm is None:
-        chosen_dt = (now_kst - timedelta(days=1)).date()
+        chosen_dt = get_last_trading_day(today - timedelta(days=1))
         chosen_hm = SCHEDULED_UPDATE_TIMES[-1]
+        dt_str = chosen_dt.strftime("%Y-%m-%d")
+        tm_str = f"{chosen_hm[0]:02d}:{chosen_hm[1]:02d}"
+        return f"{dt_str}_{tm_str}_{CACHE_SCHEMA_VER}", f"{dt_str} {tm_str} 기준 (09:00 개장 후 30분 갱신)"
 
     dt_str = chosen_dt.strftime("%Y-%m-%d")
     tm_str = f"{chosen_hm[0]:02d}:{chosen_hm[1]:02d}"
     slot_key = f"{dt_str}_{tm_str}_{CACHE_SCHEMA_VER}"
-    slot_label = f"{dt_str} {tm_str} 기준"
+    if next_hm is not None:
+        next_str = f"{next_hm[0]:02d}:{next_hm[1]:02d}"
+        slot_label = f"{dt_str} {tm_str} 기준 · 다음 갱신 {next_str}"
+    else:
+        slot_label = f"{dt_str} {tm_str} 기준"
     return slot_key, slot_label
 
 
@@ -775,9 +799,9 @@ def _fetch_yahoo_daily(symbol: str, days: int = 420) -> pd.DataFrame | None:
     return pd.DataFrame(rows).drop_duplicates(subset=["Date"]).set_index("Date").sort_index()
 
 
-@st.cache_data(ttl=86400, show_spinner=False)
+@st.cache_data(ttl=43200, max_entries=1, show_spinner=False)
 def load_index_data(refresh_slot: str) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """코스피/코스닥 일봉 + 오전 9시 10분 이후 실시간 지수 병합"""
+    """코스피/코스닥 일봉 + 개장일 오전 9시 이후 실시간 지수 병합"""
     start_dt = (datetime.now(KST) - timedelta(days=520)).strftime("%Y-%m-%d")
 
     def _load_one(fdr_sym: str, naver_code: str, yahoo_sym: str) -> pd.DataFrame:
@@ -801,9 +825,9 @@ def load_index_data(refresh_slot: str) -> tuple[pd.DataFrame, pd.DataFrame]:
         # 주말 및 KRX 공휴일 행이 섞여 들어온 경우 제거 (거래일 수 정확도 보장)
         df = df[[not is_krx_holiday(ts.date()) for ts in df.index]]
 
-        # 개장일(주말·공휴일 제외) 오전 9시 10분 이후에만 실시간 지수 병합
+        # 개장일(주말·공휴일 제외) 오전 9시 이후 실시간 지수 병합
         now_kst = datetime.now(KST)
-        if not is_krx_holiday(now_kst.date()) and (now_kst.hour, now_kst.minute) >= (9, 10):
+        if not is_krx_holiday(now_kst.date()) and (now_kst.hour, now_kst.minute) >= (9, 0):
             rt = _fetch_realtime_kr_index(naver_code)
             if rt and rt["close"] > 0:
                 rt_ts = pd.Timestamp(rt["date"])
@@ -824,7 +848,7 @@ def load_index_data(refresh_slot: str) -> tuple[pd.DataFrame, pd.DataFrame]:
     return ks, kq
 
 
-@st.cache_data(ttl=86400, show_spinner=False)
+@st.cache_data(ttl=43200, max_entries=2, show_spinner=False)
 def load_intraday_index_data(index_code: str, refresh_slot: str) -> tuple[list[float], float]:
     """오늘의 코스피/코스닥 장중 분봉 데이터와 전일 종가를 가져옵니다."""
     # 1) Yahoo Finance 5분봉
@@ -895,7 +919,7 @@ def build_intraday_sparkline_svg(prices: list[float], prev_close: float, width: 
     )
 
 
-@st.cache_data(ttl=86400, show_spinner=False)
+@st.cache_data(ttl=43200, max_entries=1, show_spinner=False)
 def load_futures_data(refresh_slot: str) -> dict:
     """코스피200 선물 · 코스닥150 선물 실시간 시세 및 등락률 수집"""
     result = {
@@ -1409,9 +1433,9 @@ def _build_universe_dataset(
     return summary_df, hist_map, breadth_pct
 
 
-@st.cache_data(ttl=86400, show_spinner=False)
+@st.cache_data(ttl=43200, max_entries=1, show_spinner=False)
 def _load_top400_cached(refresh_slot: str, kw_flag: str):
-    """400종목 정상 수집 시 지정 시각까지 24시간 캐시합니다."""
+    """400종목 정상 수집 시 현재 30분 슬롯 동안 캐시하고 이전 슬롯 메모리는 즉시 비웁니다."""
     stock_list = get_top400_krx_universe()
     if len(stock_list) < 200:
         raise RuntimeError("400종목 목록 수집 일시 지연")
@@ -2745,7 +2769,7 @@ ks_cnt = int((universe_df["시장"] == "KOSPI").sum()) if not universe_df.empty 
 kq_cnt = int((universe_df["시장"] == "KOSDAQ").sum()) if not universe_df.empty else 0
 
 st.caption(
-    f"🕒 정기 갱신: **{refresh_label}** (매일 09:10 · 12:00 · 15:00 · 15:30 · 18:00 · 20:05)  |  "
+    f"🕒 30분 정기 갱신: **{refresh_label}** (평일 09:00 ~ 20:00 매 30분 자동 갱신)  |  "
     f"📊 분석 대상 **{len(universe_df)}종목** (코스피 {ks_cnt} / 코스닥 {kq_cnt})"
 )
 
