@@ -364,6 +364,56 @@ st.markdown(
     ".bt-pos { color: #b91c1c; }\n"
     ".bt-neg { color: #2563eb; }\n"
     ".bt-neu { color: #111827; }\n"
+    "/* FTD 확인 전용 스타일 */\n"
+    ".ftd-status-box {\n"
+    "    background: #f8fafc;\n"
+    "    border: 1px solid #e5e8eb;\n"
+    "    border-radius: 14px;\n"
+    "    padding: 16px 20px;\n"
+    "    margin: 8px 0 12px 0;\n"
+    "    color: #111827;\n"
+    "}\n"
+    ".ftd-box-up { border-left: 4px solid #16a34a; background: #f8fdf9; }\n"
+    ".ftd-box-rally { border-left: 4px solid #eab308; background: #fefdf6; }\n"
+    ".ftd-box-corr { border-left: 4px solid #dc2626; background: #fef8f8; }\n"
+    ".ftd-head-row {\n"
+    "    display: flex;\n"
+    "    align-items: baseline;\n"
+    "    gap: 10px;\n"
+    "    flex-wrap: wrap;\n"
+    "    margin-bottom: 10px;\n"
+    "}\n"
+    ".ftd-dot-up { display:inline-block; width:10px; height:10px; border-radius:50%; background:#16a34a; margin-right:6px; }\n"
+    ".ftd-dot-rally { display:inline-block; width:10px; height:10px; border-radius:50%; background:#eab308; margin-right:6px; }\n"
+    ".ftd-dot-corr { display:inline-block; width:10px; height:10px; border-radius:50%; background:#dc2626; margin-right:6px; }\n"
+    ".ftd-state-title { font-size: 1.05rem; font-weight: 800; color: #111827; }\n"
+    ".ftd-state-sub { font-size: 0.88rem; color: #6b7280; font-weight: 600; }\n"
+    ".ftd-kv-grid {\n"
+    "    display: grid;\n"
+    "    grid-template-columns: 112px 1fr;\n"
+    "    row-gap: 6px;\n"
+    "    column-gap: 12px;\n"
+    "    font-size: 0.9rem;\n"
+    "    line-height: 1.45;\n"
+    "}\n"
+    ".ftd-kv-k { color: #6b7280; font-weight: 600; }\n"
+    ".ftd-kv-v { color: #1f2937; font-weight: 500; }\n"
+    ".ftd-ohlc-bar {\n"
+    "    font-size: 0.88rem;\n"
+    "    color: #374151;\n"
+    "    margin: 4px 0 6px 2px;\n"
+    "    display: flex;\n"
+    "    flex-wrap: wrap;\n"
+    "    gap: 8px;\n"
+    "    align-items: center;\n"
+    "    font-variant-numeric: tabular-nums;\n"
+    "}\n"
+    ".ftd-legend-line {\n"
+    "    font-size: 0.8rem;\n"
+    "    color: #4b5563;\n"
+    "    margin: 6px 0 14px 0;\n"
+    "    line-height: 1.6;\n"
+    "}\n"
     "/* 모바일 전용: 상단 네비게이션 컨테이너(.st-key-top_nav_bar)만 가로 한 줄 스와이프 적용 */\n"
     "@media (max-width: 768px) {\n"
     "    .block-container {\n"
@@ -846,6 +896,842 @@ def load_index_data(refresh_slot: str) -> tuple[pd.DataFrame, pd.DataFrame]:
     ks = _load_one("KS11", "KOSPI", "^KS11")
     kq = _load_one("KQ11", "KOSDAQ", "^KQ11")
     return ks, kq
+
+
+@st.cache_data(ttl=43200, max_entries=1, show_spinner=False)
+def load_ftd_indices_data(refresh_slot: str) -> dict[str, pd.DataFrame]:
+    """
+    FTD 확인용 4대 지수(NASDAQ, S&P 500, KOSPI, KOSDAQ) 장기 일봉(2014년~현재)을 병렬 수집합니다.
+    """
+    specs = [
+        ("NASDAQ", "^IXIC", "IXIC", False),
+        ("S&P 500", "^GSPC", "US500", False),
+        ("KOSPI", "^KS11", "KS11", True),
+        ("KOSDAQ", "^KQ11", "KQ11", True),
+    ]
+
+    def _fetch_long(name: str, y_sym: str, fdr_sym: str, is_kr: bool) -> tuple[str, pd.DataFrame]:
+        df = pd.DataFrame()
+        # 1) Yahoo Finance 15년 일봉 (4개 지수 모두 빠르고 일관된 OHLCV 제공)
+        try:
+            url = (
+                f"https://query1.finance.yahoo.com/v8/finance/chart/"
+                f"{urllib.parse.quote(y_sym)}?range=15y&interval=1d"
+            )
+            j = _http_get_json(url, timeout=10)
+            res = (j or {}).get("chart", {}).get("result", [None])[0]
+            if res:
+                ts = res.get("timestamp") or []
+                q = (res.get("indicators", {}).get("quote") or [{}])[0]
+                opens = q.get("open") or []
+                highs = q.get("high") or []
+                lows = q.get("low") or []
+                closes = q.get("close") or []
+                vols = q.get("volume") or []
+                tz_ref = KST if is_kr else timezone(timedelta(hours=-5))
+                rows = []
+                for i, t in enumerate(ts):
+                    c = closes[i] if i < len(closes) else None
+                    if c is None or (isinstance(c, float) and math.isnan(c)) or c <= 0:
+                        continue
+                    dt = pd.Timestamp(datetime.fromtimestamp(t, tz=tz_ref).strftime("%Y-%m-%d"))
+                    o = opens[i] if i < len(opens) and opens[i] and not math.isnan(opens[i]) else c
+                    h = highs[i] if i < len(highs) and highs[i] and not math.isnan(highs[i]) else c
+                    l = lows[i] if i < len(lows) and lows[i] and not math.isnan(lows[i]) else c
+                    v = vols[i] if i < len(vols) and vols[i] and not math.isnan(vols[i]) else 0.0
+                    rows.append({
+                        "Date": dt,
+                        "Open": float(o),
+                        "High": float(max(h, o, c)),
+                        "Low": float(min(l, o, c)),
+                        "Close": float(c),
+                        "Volume": float(max(0.0, v)),
+                    })
+                if rows:
+                    df = pd.DataFrame(rows).drop_duplicates(subset=["Date"]).set_index("Date").sort_index()
+        except Exception:
+            df = pd.DataFrame()
+
+        # 2) 백업: FinanceDataReader
+        if (df is None or len(df) < 120) and fdr is not None:
+            try:
+                fdf = fdr.DataReader(fdr_sym, "2014-01-01")
+                if fdf is not None and not fdf.empty:
+                    fdf = fdf[["Open", "High", "Low", "Close", "Volume"]].copy()
+                    fdf.index = pd.to_datetime(fdf.index).tz_localize(None)
+                    df = fdf.dropna(subset=["Close"]).sort_index()
+            except Exception:
+                pass
+
+        if df is not None and not df.empty:
+            df = df[df.index >= pd.Timestamp("2014-01-01")].copy()
+            if is_kr:
+                df = df[[not is_krx_holiday(ts.date()) for ts in df.index]]
+        return name, df
+
+    out: dict[str, pd.DataFrame] = {}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futs = [pool.submit(_fetch_long, *sp) for sp in specs]
+        for fut in as_completed(futs):
+            nm, df_res = fut.result()
+            out[nm] = df_res
+    return out
+
+
+def analyze_ftd_series(df: pd.DataFrame, corr_threshold: float = 0.06, ftd_min_gain: float = 0.0125) -> dict:
+    """
+    윌리엄 오닐 / IBD 방식의 팔로스루 데이(FTD) 상태 머신을 전체 일봉에 적용합니다.
+    - 조정 진입: 상승추세 고점 종가 대비 -6% 이상 하락 마감
+    - 랠리 1일차(D1): 상승 마감 또는 하락 마감이지만 장중 변동폭의 상단 절반 이상 회복(D1 pink)
+    - 리셋: 랠리 중 일중 저가가 랠리 저점(D1 저가) 아래로 이탈 시 카운트 리셋
+    - FTD: 랠리 4일차 이상 + 전일 대비 +1.25% 이상 상승 + 전일 대비 거래량 증가(>= 1.0배)
+    - FTD 이후: 전고점 종가 회복 시 성공, 랠리 저점 아래 마감 시 Rejected, 고점 대비 -6% 하락 시 Correction -6%
+    """
+    empty_res = {
+        "state": "데이터 대기",
+        "short_badge": "대기",
+        "dot_cls": "ftd-dot-rally",
+        "box_cls": "ftd-box-rally",
+        "latest_date": "-",
+        "latest_bar": {},
+        "state_since": "-",
+        "events": [],
+        "ftd_records": [],
+        "current_rally": None,
+        "current_ftd": None,
+        "peak_close": 0.0,
+        "peak_date": "-",
+        "pre_corr_high": 0.0,
+        "corr_trigger_price": 0.0,
+        "start_year": 2014,
+    }
+    if df is None or len(df) < 30:
+        return empty_res
+
+    work = df[["Open", "High", "Low", "Close", "Volume"]].copy().dropna(subset=["Close"]).sort_index()
+    if len(work) < 30:
+        return empty_res
+
+    vol_ma50 = work["Volume"].rolling(50, min_periods=10).mean().fillna(0.0).values
+    dates = work.index
+    opens = work["Open"].values.astype(float)
+    highs = work["High"].values.astype(float)
+    lows = work["Low"].values.astype(float)
+    closes = work["Close"].values.astype(float)
+    vols = work["Volume"].values.astype(float)
+
+    n = len(work)
+    mode = "UPTREND"  # UPTREND | CORRECTION | RALLY
+    peak_close = closes[0]
+    peak_date = dates[0]
+    pre_corr_high = closes[0]
+    state_since = dates[0]
+
+    rally_day = 0
+    rally_low = 0.0
+    rally_start_date = None
+    rally_start_idx = -1
+    day_status_labels: list[str] = [""] * n
+
+    events: list[dict] = []
+    ftd_records: list[dict] = []
+    active_ftd: dict | None = None
+
+    def _is_d1_candidate(i: int) -> tuple[bool, bool]:
+        """(D1 여부, pink_day 여부) 반환"""
+        if i <= 0:
+            return False, False
+        if closes[i] > closes[i - 1]:
+            return True, False
+        rng = highs[i] - lows[i]
+        if rng > 0 and (closes[i] - lows[i]) / rng >= 0.5:
+            return True, True
+        return False, False
+
+    for i in range(1, n):
+        dt = dates[i]
+        dt_str = dt.strftime("%Y-%m-%d")
+        c = closes[i]
+        prev_c = closes[i - 1]
+        h = highs[i]
+        l = lows[i]
+        v = vols[i]
+        prev_v = vols[i - 1]
+        chg = (c - prev_c) / max(prev_c, 1e-9)
+        vol_ratio = (v / prev_v) if prev_v > 0 else 1.0
+        good_vol = bool(vol_ma50[i] > 0 and v >= vol_ma50[i])
+
+        if mode == "UPTREND":
+            if c > peak_close:
+                peak_close = c
+                peak_date = dt
+
+            if active_ftd is not None:
+                days_since_ftd = i - active_ftd["ftd_idx"]
+                if c > active_ftd["peak_close"]:
+                    active_ftd["peak_close"] = c
+                    active_ftd["peak_date"] = dt_str
+
+                # 분산일(DD) 판정: -0.2% 이하 하락 & 거래량 >= 전일
+                is_dd = (chg <= -0.002) and (prev_v > 0 and v >= prev_v)
+                if is_dd and active_ftd["first_dd_date"] is None:
+                    active_ftd["first_dd_date"] = dt_str
+                    active_ftd["dd_notes"].append(f"DD {dt.month}/{dt.day}")
+                    events.append({"date": dt_str, "idx": i, "kind": "DD", "label": "DD", "low": l})
+                if is_dd and 1 <= days_since_ftd <= 3:
+                    active_ftd["dd_notes"].append(f"{dt.month}/{dt.day} FTD 뒤 3일 안에 분산일")
+                elif is_dd and 4 <= days_since_ftd <= 5:
+                    active_ftd["dd_notes"].append(f"{dt.month}/{dt.day} FTD 뒤 4~5일째에 분산일")
+
+                # FTD 당일 저가 아래 마감 주의
+                if not active_ftd["broke_ftd_low"] and c < active_ftd["ftd_low"]:
+                    active_ftd["broke_ftd_low"] = True
+                    active_ftd["dd_notes"].append(f"{dt.month}/{dt.day} FTD 당일 저가 아래로 마감")
+
+                # 성공 확정 체크 (조정 전 고점 종가 이상 회복)
+                if not active_ftd["succeeded"] and c >= active_ftd["pre_corr_high"]:
+                    active_ftd["succeeded"] = True
+                    active_ftd["success_date"] = dt_str
+                    active_ftd["result_code"] = "SUCCESS_HOLD"
+                    active_ftd["result_text"] = f"성공 · 유지 중"
+                    active_ftd["result_detail"] = f"{dt.strftime('%y-%m-%d')} · 조정 전 고점 회복"
+
+                # 실패 / 재조정 판정
+                if not active_ftd["succeeded"] and c < active_ftd["rally_low"]:
+                    active_ftd["result_code"] = "REJECTED"
+                    active_ftd["result_text"] = "Rejected"
+                    active_ftd["result_detail"] = f"{dt.strftime('%y-%m-%d')} · 랠리 저점 아래 마감"
+                    active_ftd["end_date"] = dt_str
+                    events.append({"date": dt_str, "idx": i, "kind": "REJECTED", "label": "Rejected", "low": l})
+                    pre_corr_high = max(active_ftd["pre_corr_high"], active_ftd["peak_close"])
+                    active_ftd = None
+                    mode = "CORRECTION"
+                    state_since = dt
+                    rally_day = 0
+                    day_status_labels[i] = "조정 진입"
+                    continue
+
+                if c <= active_ftd["peak_close"] * (1.0 - corr_threshold):
+                    if active_ftd["succeeded"]:
+                        active_ftd["result_code"] = "SUCCESS"
+                        active_ftd["result_text"] = "성공"
+                    else:
+                        active_ftd["result_code"] = "CORRECTION"
+                        active_ftd["result_text"] = "Correction -6%"
+                        active_ftd["result_detail"] = f"{dt.strftime('%y-%m-%d')} · FTD 뒤 고점에서 다시 조정, 랠리 끝"
+                    active_ftd["end_date"] = dt_str
+                    events.append({"date": dt_str, "idx": i, "kind": "CORRECTION", "label": "Correction -6%", "low": l})
+                    pre_corr_high = active_ftd["peak_close"]
+                    peak_close = c
+                    peak_date = dt
+                    active_ftd = None
+                    mode = "CORRECTION"
+                    state_since = dt
+                    rally_day = 0
+                    day_status_labels[i] = "조정 진입"
+                    continue
+
+                day_status_labels[i] = "상승추세" if active_ftd["succeeded"] else "FTD 뒤 추적 중"
+            else:
+                if c <= peak_close * (1.0 - corr_threshold):
+                    events.append({"date": dt_str, "idx": i, "kind": "CORRECTION", "label": "Correction -6%", "low": l})
+                    pre_corr_high = peak_close
+                    mode = "CORRECTION"
+                    state_since = dt
+                    rally_day = 0
+                    day_status_labels[i] = "조정 진입"
+                else:
+                    day_status_labels[i] = "상승추세"
+
+        elif mode == "CORRECTION":
+            ok_d1, is_pink = _is_d1_candidate(i)
+            if ok_d1:
+                mode = "RALLY"
+                rally_day = 1
+                rally_low = l
+                rally_start_date = dt
+                rally_start_idx = i
+                state_since = dt
+                events.append({
+                    "date": dt_str,
+                    "idx": i,
+                    "kind": "D1_PINK" if is_pink else "D1",
+                    "label": "D1 pink" if is_pink else "D1",
+                    "low": l,
+                })
+                day_status_labels[i] = "랠리 1일차"
+            else:
+                day_status_labels[i] = "조정"
+
+        elif mode == "RALLY":
+            # 일중 저가가 랠리 저점 아래로 내려가면 카운트 리셋
+            if l < rally_low:
+                ok_d1, is_pink = _is_d1_candidate(i)
+                if ok_d1:
+                    rally_day = 1
+                    rally_low = l
+                    rally_start_date = dt
+                    rally_start_idx = i
+                    state_since = dt
+                    events.append({
+                        "date": dt_str,
+                        "idx": i,
+                        "kind": "D1_PINK" if is_pink else "D1",
+                        "label": "D1 pink" if is_pink else "D1",
+                        "low": l,
+                    })
+                    day_status_labels[i] = "랠리 1일차"
+                else:
+                    mode = "CORRECTION"
+                    rally_day = 0
+                    rally_low = 0.0
+                    rally_start_date = None
+                    day_status_labels[i] = "조정"
+                continue
+
+            rally_day += 1
+            if rally_day == 7:
+                events.append({"date": dt_str, "idx": i, "kind": "D7", "label": "D7", "low": l})
+
+            # FTD 조건 판정 (4일차 이상, +1.25% 이상, 거래량 전일 대비 증가)
+            is_ftd = (rally_day >= 4) and (chg >= ftd_min_gain) and (vol_ratio >= 1.0)
+            if is_ftd:
+                if rally_day <= 7:
+                    grade = "최적"
+                elif rally_day <= 10:
+                    grade = "양호"
+                else:
+                    grade = "후기"
+
+                rec = {
+                    "ftd_date": dt_str,
+                    "ftd_idx": i,
+                    "rally_day": rally_day,
+                    "grade": grade,
+                    "chg_pct": round(chg * 100.0, 2),
+                    "vol_ratio": round(vol_ratio, 2),
+                    "good_vol": good_vol,
+                    "rally_low": rally_low,
+                    "rally_start_date": rally_start_date.strftime("%Y-%m-%d") if rally_start_date is not None else dt_str,
+                    "ftd_low": l,
+                    "pre_corr_high": pre_corr_high,
+                    "peak_close": c,
+                    "peak_date": dt_str,
+                    "succeeded": c >= pre_corr_high,
+                    "success_date": dt_str if c >= pre_corr_high else None,
+                    "result_code": "SUCCESS_HOLD" if c >= pre_corr_high else "HOLD",
+                    "result_text": "성공 · 유지 중" if c >= pre_corr_high else "유지 중",
+                    "result_detail": f"{dt.strftime('%y-%m-%d')} · 조정 전 고점 회복" if c >= pre_corr_high else "",
+                    "end_date": None,
+                    "first_dd_date": None,
+                    "broke_ftd_low": False,
+                    "dd_notes": [],
+                }
+                ftd_records.append(rec)
+                active_ftd = rec
+                mode = "UPTREND"
+                peak_close = c
+                peak_date = dt
+                state_since = dt
+                events.append({
+                    "date": dt_str,
+                    "idx": i,
+                    "kind": "FTD",
+                    "label": f"FTD D{rally_day}" + ("<br>Good vol" if good_vol else ""),
+                    "low": l,
+                })
+                day_status_labels[i] = f"FTD D{rally_day}"
+            else:
+                day_status_labels[i] = f"랠리 {rally_day}일차"
+
+    # 최신 거래일 요약
+    last_i = n - 1
+    last_dt = dates[last_i]
+    last_c = closes[last_i]
+    prev_c = closes[last_i - 1]
+    last_chg = (last_c - prev_c) / max(prev_c, 1e-9) * 100.0
+    last_vr = (vols[last_i] / vols[last_i - 1]) if vols[last_i - 1] > 0 else 1.0
+    latest_bar = {
+        "date": last_dt.strftime("%Y-%m-%d"),
+        "open": opens[last_i],
+        "high": highs[last_i],
+        "low": lows[last_i],
+        "close": last_c,
+        "chg_pct": round(last_chg, 2),
+        "vol": vols[last_i],
+        "vol_ratio": round(last_vr, 2),
+        "status_label": day_status_labels[last_i] or ("상승추세" if mode == "UPTREND" else "조정"),
+    }
+
+    # 상단 배지 및 상태 문자열 생성
+    if mode == "UPTREND":
+        if active_ftd is not None and not active_ftd["succeeded"]:
+            d_plus = last_i - active_ftd["ftd_idx"]
+            ftd_dt_obj = pd.Timestamp(active_ftd["ftd_date"])
+            short_badge = f"상승추세 · FTD {ftd_dt_obj.month}/{ftd_dt_obj.day} D+{d_plus}"
+            state_title = short_badge
+        else:
+            short_badge = "상승추세"
+            state_title = "상승추세"
+        dot_cls = "ftd-dot-up"
+        box_cls = "ftd-box-up"
+    elif mode == "RALLY":
+        short_badge = f"랠리 시도 {rally_day}일차"
+        state_title = short_badge
+        dot_cls = "ftd-dot-rally"
+        box_cls = "ftd-box-rally"
+    else:
+        short_badge = "조정"
+        state_title = "조정"
+        dot_cls = "ftd-dot-corr"
+        box_cls = "ftd-box-corr"
+
+    ref_peak = active_ftd["peak_close"] if active_ftd is not None else peak_close
+    ref_peak_dt = active_ftd["peak_date"] if active_ftd is not None else peak_date.strftime("%Y-%m-%d")
+    corr_trigger_price = ref_peak * (1.0 - corr_threshold)
+
+    current_rally_info = None
+    if mode == "RALLY":
+        current_rally_info = {
+            "rally_day": rally_day,
+            "rally_low": rally_low,
+            "rally_start_date": rally_start_date.strftime("%Y-%m-%d") if rally_start_date is not None else "-",
+            "pre_corr_high": pre_corr_high,
+            "pct_from_pre_high": round((last_c - pre_corr_high) / max(pre_corr_high, 1e-9) * 100.0, 2),
+        }
+
+    return {
+        "mode": mode,
+        "state": state_title,
+        "short_badge": short_badge,
+        "dot_cls": dot_cls,
+        "box_cls": box_cls,
+        "latest_date": last_dt.strftime("%Y-%m-%d"),
+        "latest_bar": latest_bar,
+        "state_since": state_since.strftime("%m/%d"),
+        "events": events,
+        "ftd_records": list(reversed(ftd_records)),
+        "current_rally": current_rally_info,
+        "current_ftd": active_ftd,
+        "last_ftd": ftd_records[-1] if ftd_records else None,
+        "peak_close": ref_peak,
+        "peak_date": ref_peak_dt,
+        "pre_corr_high": pre_corr_high,
+        "corr_trigger_price": corr_trigger_price,
+        "start_year": int(dates[0].year),
+    }
+
+
+def _fmt_vol_korean(v: float) -> str:
+    if v >= 1e8:
+        return f"{v / 1e8:.2f}억 주"
+    if v >= 1e4:
+        return f"{v / 1e4:,.0f}만 주"
+    return f"{int(v):,}주"
+
+
+def build_ftd_chart(
+    df: pd.DataFrame,
+    analysis: dict,
+    period_label: str = "1년",
+    focus_date: str | None = None,
+) -> go.Figure:
+    """
+    이미지 스타일의 FTD 확인 OHLC + 거래량 + 이벤트 라벨 + 기준선 차트를 생성합니다.
+    """
+    if df is None or df.empty:
+        fig = go.Figure()
+        fig.update_layout(height=420, margin=dict(l=12, r=12, t=20, b=20))
+        return fig
+
+    work = df[["Open", "High", "Low", "Close", "Volume"]].copy().dropna(subset=["Close"]).sort_index()
+    if focus_date:
+        try:
+            f_ts = pd.Timestamp(focus_date)
+            sub = work[(work.index >= f_ts - timedelta(days=95)) & (work.index <= f_ts + timedelta(days=110))].copy()
+            if len(sub) < 30:
+                sub = work.tail(180).copy()
+        except Exception:
+            sub = work.tail(250).copy()
+    else:
+        days_map = {"3개월": 65, "6개월": 130, "1년": 255, "3년": 760, "전체": len(work)}
+        take_n = days_map.get(period_label, 255)
+        sub = work.tail(take_n).copy()
+
+    x_lbls = [d.strftime("%Y-%m-%d") for d in sub.index]
+    x_set = set(x_lbls)
+    ftd_date_set = {r["ftd_date"] for r in analysis.get("ftd_records", [])}
+
+    fig = make_subplots(
+        rows=2,
+        cols=1,
+        shared_xaxes=True,
+        vertical_spacing=0.02,
+        row_heights=[0.83, 0.17],
+    )
+
+    fig.add_trace(
+        go.Ohlc(
+            x=x_lbls,
+            open=sub["Open"],
+            high=sub["High"],
+            low=sub["Low"],
+            close=sub["Close"],
+            increasing_line_color="#dc2626",
+            decreasing_line_color="#2563eb",
+            line=dict(width=1.3),
+            name="지수",
+            showlegend=False,
+        ),
+        row=1,
+        col=1,
+    )
+
+    vol_colors = ["#16a34a" if d in ftd_date_set else "#cbd5e1" for d in x_lbls]
+    fig.add_trace(
+        go.Bar(
+            x=x_lbls,
+            y=sub["Volume"],
+            marker_color=vol_colors,
+            name="거래량",
+            showlegend=False,
+        ),
+        row=2,
+        col=1,
+    )
+
+    # 가격 범위 및 이벤트 라벨 배치
+    p_min = float(sub["Low"].min())
+    p_max = float(sub["High"].max())
+    p_span = max(p_max - p_min, p_max * 0.05, 1.0)
+
+    # 기간이 길 때는 중요 라벨(FTD, Correction, Rejected) 위주로 표시하여 가독성 유지
+    dense_view = len(sub) > 360
+    color_map = {
+        "D1": "#111827",
+        "D1_PINK": "#db2777",
+        "D7": "#374151",
+        "FTD": "#111827",
+        "DD": "#d97706",
+        "REJECTED": "#dc2626",
+        "CORRECTION": "#0284c7",
+    }
+    offset_map = {
+        "D1": 0.04,
+        "D1_PINK": 0.06,
+        "D7": 0.04,
+        "DD": 0.04,
+        "FTD": 0.09,
+        "REJECTED": 0.13,
+        "CORRECTION": 0.17,
+    }
+
+    vis_events = [ev for ev in analysis.get("events", []) if ev["date"] in x_set]
+    if dense_view:
+        vis_events = [ev for ev in vis_events if ev["kind"] in ("FTD", "CORRECTION", "REJECTED")]
+
+    # 너무 많은 주석이 몰리지 않도록 최대 45개 제한 (최근 우선)
+    for ev in vis_events[-45:]:
+        kind = ev["kind"]
+        y_pos = float(ev["low"]) - p_span * offset_map.get(kind, 0.06)
+        fig.add_annotation(
+            x=ev["date"],
+            y=y_pos,
+            text=ev["label"],
+            showarrow=True,
+            arrowhead=0,
+            arrowwidth=0.8,
+            arrowcolor="#cbd5e1",
+            ax=0,
+            ay=18 if kind in ("D1", "D7", "DD") else 28,
+            font=dict(size=10, color=color_map.get(kind, "#111827"), family="sans-serif"),
+            row=1,
+            col=1,
+        )
+
+    # 현재 상태별 우측 수평 기준선 표시 (과거 특정 구간 점프 중이 아닐 때)
+    if not focus_date and len(x_lbls) >= 10:
+        x_end = x_lbls[-1]
+        x_line_start = x_lbls[max(0, len(x_lbls) - 25)]
+        mode = analysis.get("mode")
+        cur_ftd = analysis.get("current_ftd")
+        cur_rally = analysis.get("current_rally")
+
+        def _add_ref_line(y_val: float, text: str, color: str):
+            if y_val <= 0:
+                return
+            fig.add_shape(
+                type="line",
+                x0=x_line_start,
+                x1=x_end,
+                y0=y_val,
+                y1=y_val,
+                line=dict(color=color, width=1.2, dash="dot"),
+                row=1,
+                col=1,
+            )
+            fig.add_annotation(
+                x=x_end,
+                y=y_val,
+                text=text,
+                showarrow=False,
+                xanchor="right",
+                yanchor="bottom",
+                font=dict(size=10.5, color=color, family="sans-serif"),
+                bgcolor="rgba(255,255,255,0.85)",
+                row=1,
+                col=1,
+            )
+
+        if mode == "UPTREND":
+            corr_p = float(analysis.get("corr_trigger_price", 0.0))
+            _add_ref_line(corr_p, f"조정 진입 종가 {corr_p:,.2f} 이하", "#d97706")
+            if cur_ftd is not None and not cur_ftd.get("succeeded"):
+                _add_ref_line(float(cur_ftd["pre_corr_high"]), f"조정 전 고점 {cur_ftd['pre_corr_high']:,.2f}", "#16a34a")
+                _add_ref_line(float(cur_ftd["rally_low"]), f"실패선(랠리 저점) {cur_ftd['rally_low']:,.2f}", "#dc2626")
+        elif mode == "RALLY" and cur_rally is not None:
+            _add_ref_line(float(cur_rally["rally_low"]), f"랠리 저점(리셋선) {cur_rally['rally_low']:,.2f}", "#dc2626")
+
+    if focus_date and focus_date in x_set:
+        fig.add_vline(x=focus_date, line_dash="dot", line_color="#16a34a", line_width=1.5)
+
+    fig.update_layout(
+        height=470,
+        xaxis_rangeslider_visible=False,
+        margin=dict(l=10, r=64, t=12, b=18),
+        plot_bgcolor="#ffffff",
+        paper_bgcolor="#ffffff",
+        hovermode="x unified",
+    )
+    fig.update_xaxes(type="category", nticks=7, showgrid=False)
+    fig.update_yaxes(side="right", showgrid=True, gridcolor="#f1f5f9", row=1, col=1)
+    fig.update_yaxes(side="right", showgrid=False, showticklabels=False, row=2, col=1)
+    return fig
+
+
+def render_ftd_section(refresh_slot_key: str, ks_live_df: pd.DataFrame, kq_live_df: pd.DataFrame) -> None:
+    """시장 상황 화면에 4대 지수 FTD 확인 패널을 렌더링합니다."""
+    st.markdown(
+        '<div class="sec-head"><span class="sec-title">FTD 확인</span>'
+        '<span class="sec-sub">NASDAQ · S&amp;P 500 · KOSPI · KOSDAQ 팔로스루 데이 추적</span></div>',
+        unsafe_allow_html=True,
+    )
+
+    ftd_raw_map = load_ftd_indices_data(refresh_slot_key)
+    # KOSPI · KOSDAQ은 최신 실시간 병합 데이터와 동기화
+    for nm, live_df in (("KOSPI", ks_live_df), ("KOSDAQ", kq_live_df)):
+        base = ftd_raw_map.get(nm)
+        if live_df is not None and not live_df.empty:
+            if base is None or base.empty:
+                ftd_raw_map[nm] = live_df.copy()
+            else:
+                merged = base.copy()
+                last_live_dt = live_df.index[-1]
+                if last_live_dt >= merged.index[-1]:
+                    merged.loc[last_live_dt, ["Open", "High", "Low", "Close", "Volume"]] = live_df.iloc[-1][["Open", "High", "Low", "Close", "Volume"]]
+                    ftd_raw_map[nm] = merged.sort_index()
+
+    index_order = ["NASDAQ", "S&P 500", "KOSPI", "KOSDAQ"]
+    analyses = {nm: analyze_ftd_series(ftd_raw_map.get(nm)) for nm in index_order}
+
+    # 1) 상단 4개 지수 상태 배지 선택 버튼
+    cur_idx = st.session_state.get("ftd_selected_idx", "KOSPI")
+    if cur_idx not in index_order:
+        cur_idx = "KOSPI"
+
+    btn_cols = st.columns(4)
+    for col, nm in zip(btn_cols, index_order):
+        an = analyses[nm]
+        icon = "🟢" if an.get("mode") == "UPTREND" else ("🟡" if an.get("mode") == "RALLY" else "🔴")
+        lbl = f"{icon} {nm} {an['short_badge']}"
+        with col:
+            if st.button(
+                lbl,
+                type="primary" if cur_idx == nm else "secondary",
+                use_container_width=True,
+                key=f"ftd_idx_btn_{nm}",
+            ):
+                st.session_state["ftd_selected_idx"] = nm
+                st.session_state["ftd_focus_date"] = None
+                st.rerun()
+
+    sel_df = ftd_raw_map.get(cur_idx)
+    sel_an = analyses[cur_idx]
+
+    if sel_df is None or sel_df.empty:
+        st.info(f"{cur_idx} 장기 일봉 데이터를 불러오는 중입니다.")
+        return
+
+    # 2) 현재 상태 요약 박스
+    lb = sel_an["latest_bar"]
+    mode = sel_an.get("mode")
+    cur_ftd = sel_an.get("current_ftd")
+    last_ftd = sel_an.get("last_ftd")
+    cur_rally = sel_an.get("current_rally")
+
+    kv_rows_html = ""
+    if mode == "UPTREND":
+        if cur_ftd is not None and not cur_ftd.get("succeeded"):
+            grade_desc = "최적 (4~7일차)" if cur_ftd["grade"] == "최적" else ("양호 (8~10일차)" if cur_ftd["grade"] == "양호" else "후기 (11일차 이후)")
+            pct_to_high = (lb["close"] - cur_ftd["pre_corr_high"]) / max(cur_ftd["pre_corr_high"], 1e-9) * 100.0
+            kv_rows_html = (
+                f'<div class="ftd-kv-k">FTD</div>'
+                f'<div class="ftd-kv-v">{cur_ftd["ftd_date"]} · 랠리 {cur_ftd["rally_day"]}일차 · {grade_desc} · {cur_ftd["chg_pct"]:+.2f}% · 거래량 전일의 {cur_ftd["vol_ratio"]:.2f}배</div>'
+                f'<div class="ftd-kv-k">실패 기준</div>'
+                f'<div class="ftd-kv-v">종가가 <strong>{cur_ftd["rally_low"]:,.2f}</strong>(랠리 저점) 아래로 마감. 고점 종가에서 다시 6% 내려 마감(지금 기준 {sel_an["corr_trigger_price"]:,.2f} 이하)해도 실패로 봅니다</div>'
+                f'<div class="ftd-kv-k">성공 확정</div>'
+                f'<div class="ftd-kv-v">종가가 조정 전 고점 <strong>{cur_ftd["pre_corr_high"]:,.2f}</strong> 이상 (지금 {pct_to_high:+.2f}%)</div>'
+            )
+        else:
+            dd_now = (lb["close"] - sel_an["peak_close"]) / max(sel_an["peak_close"], 1e-9) * 100.0
+            last_ftd_txt = (
+                f'{last_ftd["ftd_date"]} · 랠리 {last_ftd["rally_day"]}일차 · 성공 ({last_ftd["success_date"]})'
+                if last_ftd and last_ftd.get("success_date")
+                else (f'{last_ftd["ftd_date"]} · 랠리 {last_ftd["rally_day"]}일차 · {last_ftd["result_text"]}' if last_ftd else "이력 없음")
+            )
+            kv_rows_html = (
+                f'<div class="ftd-kv-k">조정 진입 기준</div>'
+                f'<div class="ftd-kv-v">종가 <strong>{sel_an["corr_trigger_price"]:,.2f}</strong> 이하. 고점 종가 {sel_an["peak_close"]:,.2f}({sel_an["peak_date"]})에서 6% 내려 마감하면 조정으로 봅니다 (지금 {dd_now:+.2f}%)</div>'
+                f'<div class="ftd-kv-k">마지막 FTD</div>'
+                f'<div class="ftd-kv-v">{last_ftd_txt}</div>'
+            )
+    elif mode == "RALLY" and cur_rally is not None:
+        kv_rows_html = (
+            f'<div class="ftd-kv-k">리셋</div>'
+            f'<div class="ftd-kv-v">일중 저가가 <strong>{cur_rally["rally_low"]:,.2f}</strong>(랠리 저점) 아래로 내려가면 카운트 리셋. 그날이 다시 1일차 조건을 채우면 그날부터 새로 셉니다</div>'
+            f'<div class="ftd-kv-k">레벨</div>'
+            f'<div class="ftd-kv-v">랠리 저점 {cur_rally["rally_low"]:,.2f} · 랠리 시작 {cur_rally["rally_start_date"]} · 조정 전 고점 {cur_rally["pre_corr_high"]:,.2f} (지금 {cur_rally["pct_from_pre_high"]:+.2f}%)</div>'
+        )
+    else:
+        dd_corr = (lb["close"] - sel_an["pre_corr_high"]) / max(sel_an["pre_corr_high"], 1e-9) * 100.0
+        kv_rows_html = (
+            f'<div class="ftd-kv-k">조정 상태</div>'
+            f'<div class="ftd-kv-v">조정 전 고점 <strong>{sel_an["pre_corr_high"]:,.2f}</strong> 대비 {dd_corr:+.2f}%. 상승 마감(또는 하단 회복 Pink day) 출현 시 랠리 1일차(D1) 카운트가 시작됩니다.</div>'
+            f'<div class="ftd-kv-k">FTD 조건</div>'
+            f'<div class="ftd-kv-v">랠리 4일차 이상 + 전일 대비 +1.25% 이상 상승 + 거래량 전일 대비 증가</div>'
+        )
+
+    status_box_html = (
+        f'<div class="ftd-status-box {sel_an["box_cls"]}">'
+        f'<div class="ftd-head-row">'
+        f'<span class="ftd-state-title"><span class="{sel_an["dot_cls"]}"></span>{sel_an["state"]}</span>'
+        f'<span class="ftd-state-sub">{cur_idx} {lb["date"]} 종가 {lb["close"]:,.2f} 기준 · {sel_an["state_since"]}부터</span>'
+        f'</div>'
+        f'<div class="ftd-kv-grid">{kv_rows_html}</div>'
+        f'</div>'
+    )
+    st.markdown(status_box_html, unsafe_allow_html=True)
+
+    # 3) 최신일 OHLC 요약 바
+    chg_c = "#dc2626" if lb["chg_pct"] >= 0 else "#2563eb"
+    st_c = "#16a34a" if mode == "UPTREND" else ("#d97706" if mode == "RALLY" else "#dc2626")
+    ohlc_html = (
+        f'<div class="ftd-ohlc-bar">'
+        f'<strong>{lb["date"]}</strong>'
+        f'<span>시 {lb["open"]:,.2f} 고 {lb["high"]:,.2f} 저 {lb["low"]:,.2f} 종 {lb["close"]:,.2f}</span>'
+        f'<span style="color:{chg_c}; font-weight:700;">{lb["chg_pct"]:+.2f}%</span>'
+        f'<span>거래량 {_fmt_vol_korean(lb["vol"])} (전일의 {lb["vol_ratio"]:.2f}배)</span>'
+        f'<span style="color:{st_c}; font-weight:700;">{lb["status_label"]}</span>'
+        f'</div>'
+    )
+    st.markdown(ohlc_html, unsafe_allow_html=True)
+
+    # 4) 차트 출력 (특정 FTD 구간 점프 시 복귀 버튼 표시)
+    focus_dt = st.session_state.get("ftd_focus_date")
+    period_choice = st.session_state.get("ftd_period", "1년")
+    if focus_dt:
+        fc_l, fc_r = st.columns([3.5, 1.2])
+        with fc_l:
+            st.caption(f"🔎 선택된 FTD 구간(**{focus_dt}** 전후)을 표시 중입니다.")
+        with fc_r:
+            if st.button("↩️ 최신 차트로 돌아가기", use_container_width=True, key="btn_ftd_reset_focus"):
+                st.session_state["ftd_focus_date"] = None
+                st.rerun()
+
+    ftd_fig = build_ftd_chart(sel_df, sel_an, period_label=period_choice, focus_date=focus_dt)
+    render_chart(ftd_fig, key=f"ftd_main_chart_{cur_idx}_{period_choice}_{focus_dt or 'live'}")
+
+    # 5) 기간 선택 버튼 (3개월 · 6개월 · 1년 · 3년 · 전체)
+    p_cols = st.columns([0.8, 0.8, 0.7, 0.7, 0.7, 4.3])
+    for col, p_lbl in zip(p_cols[:5], ["3개월", "6개월", "1년", "3년", "전체"]):
+        with col:
+            if st.button(
+                p_lbl,
+                type="primary" if (period_choice == p_lbl and not focus_dt) else "secondary",
+                use_container_width=True,
+                key=f"ftd_per_{p_lbl}",
+            ):
+                st.session_state["ftd_period"] = p_lbl
+                st.session_state["ftd_focus_date"] = None
+                st.rerun()
+
+    # 6) 범례 설명 줄
+    st.markdown(
+        '<div class="ftd-legend-line">'
+        '<strong>D1</strong> 랠리 1일차 &nbsp;·&nbsp; '
+        '<strong style="color:#db2777;">D1 pink</strong> 하락 마감한 1일차 &nbsp;·&nbsp; '
+        '<strong>D4·D7</strong> 4·7일차 &nbsp;·&nbsp; '
+        '<strong>FTD</strong> 팔로스루 데이 &nbsp;·&nbsp; '
+        '<strong>Good vol</strong> 거래량 50일 평균 이상 &nbsp;·&nbsp; '
+        '<strong style="color:#d97706;">DD</strong> FTD 뒤 첫 분산일 &nbsp;·&nbsp; '
+        '<strong style="color:#dc2626;">Rejected</strong> 랠리 저점 아래 마감 &nbsp;·&nbsp; '
+        '<strong style="color:#0284c7;">Correction</strong> FTD 뒤 고점에서 다시 조정'
+        '</div>',
+        unsafe_allow_html=True,
+    )
+
+    # 7) FTD 기록 테이블 (행 선택 시 해당 구간으로 차트 이동)
+    recs = sel_an.get("ftd_records", [])
+    st.markdown(
+        f'<div style="display:flex; align-items:baseline; gap:10px; flex-wrap:wrap; margin-bottom:8px;">'
+        f'<span style="font-size:1.05rem; font-weight:800; color:#111827;">FTD 기록</span>'
+        f'<span style="font-size:0.85rem; color:#6b7280; font-weight:600;">{sel_an["start_year"]}년부터 {len(recs)}회 · 결과는 {sel_an["latest_date"]} 기준 · 줄을 선택하면 차트가 그 구간으로 이동</span>'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
+
+    if not recs:
+        st.caption("표시할 FTD 기록이 없습니다.")
+    else:
+        tbl_rows = []
+        for r in recs:
+            res_str = r["result_text"] + (f" ({r['result_detail']})" if r["result_detail"] else "")
+            vol_str = f"{r['vol_ratio']:.2f}배" + (" Good vol" if r["good_vol"] else "")
+            dd_str = ", ".join(r["dd_notes"]) if r["dd_notes"] else "-"
+            tbl_rows.append({
+                "FTD": r["ftd_date"],
+                "랠리 일차": f"{r['rally_day']}일차 {r['grade']}",
+                "상승률": f"{r['chg_pct']:+.2f}%",
+                "거래량": vol_str,
+                "결과": res_str,
+                "DD · 뒤따른 주의": dd_str,
+            })
+        rec_df = pd.DataFrame(tbl_rows)
+
+        try:
+            ev_sel = st.dataframe(
+                rec_df,
+                use_container_width=True,
+                hide_index=True,
+                on_select="rerun",
+                selection_mode="single-row",
+                key=f"ftd_rec_tbl_{cur_idx}",
+            )
+            sel_rows = ev_sel.selection.rows if ev_sel and hasattr(ev_sel, "selection") else []
+            if sel_rows:
+                picked_dt = str(rec_df.iloc[sel_rows[0]]["FTD"])
+                if st.session_state.get("ftd_focus_date") != picked_dt:
+                    st.session_state["ftd_focus_date"] = picked_dt
+                    st.rerun()
+        except TypeError:
+            st.dataframe(rec_df, use_container_width=True, hide_index=True)
+            jump_opts = ["최신 구간 보기"] + [f"{r['FTD']} ({r['랠리 일차']} · {r['결과']})" for _, r in rec_df.iterrows()]
+            jp = st.selectbox("차트 이동할 FTD 구간 선택", jump_opts, key=f"ftd_jump_sel_{cur_idx}")
+            if jp != "최신 구간 보기":
+                picked_dt = jp.split(" ")[0]
+                if st.session_state.get("ftd_focus_date") != picked_dt:
+                    st.session_state["ftd_focus_date"] = picked_dt
+                    st.rerun()
 
 
 @st.cache_data(ttl=43200, max_entries=2, show_spinner=False)
@@ -2666,6 +3552,12 @@ if "research_memo" not in st.session_state:
     st.session_state["research_memo"] = ""
 if "sim_journal" not in st.session_state:
     st.session_state["sim_journal"] = load_sim_journal_file()
+if "ftd_selected_idx" not in st.session_state:
+    st.session_state["ftd_selected_idx"] = "KOSPI"
+if "ftd_period" not in st.session_state:
+    st.session_state["ftd_period"] = "1년"
+if "ftd_focus_date" not in st.session_state:
+    st.session_state["ftd_focus_date"] = None
 
 
 # -----------------------------------------------------------------------------
@@ -2855,6 +3747,9 @@ if st.session_state["view"] == "시장 상황":
         render_index_card("코스피", "KOSPI", kospi_df, refresh_slot)
     with c2:
         render_index_card("코스닥", "KOSDAQ", kosdaq_df, refresh_slot)
+
+    # FTD 확인 (NASDAQ · S&P 500 · KOSPI · KOSDAQ)
+    render_ftd_section(refresh_slot, kospi_df, kosdaq_df)
 
     # 지수 추세 일봉 차트
     ch1, ch2 = st.columns(2)
