@@ -44,7 +44,32 @@ SCHEDULED_UPDATE_TIMES = [
     (18, 0),
     (20, 5),
 ]
-CACHE_SCHEMA_VER = "v5_restore_home_and_hist"
+CACHE_SCHEMA_VER = "v6_holiday_mobile_fix"
+
+# 한국 증시(KRX) 공식 휴장일 (공휴일 · 대체공휴일 · 연말 휴장일)
+KRX_HOLIDAYS = {
+    # 2025년
+    "2025-01-01", "2025-01-27", "2025-01-28", "2025-01-29", "2025-01-30",
+    "2025-03-03", "2025-05-01", "2025-05-05", "2025-05-06", "2025-06-06",
+    "2025-08-15", "2025-10-03", "2025-10-06", "2025-10-07", "2025-10-08",
+    "2025-10-09", "2025-12-25", "2025-12-31",
+    # 2026년
+    "2026-01-01", "2026-02-16", "2026-02-17", "2026-02-18", "2026-03-02",
+    "2026-05-01", "2026-05-05", "2026-05-25", "2026-06-03", "2026-08-17",
+    "2026-09-24", "2026-09-25", "2026-10-05", "2026-10-09", "2026-12-25",
+    "2026-12-31",
+    # 2027년
+    "2027-01-01", "2027-02-08", "2027-02-09", "2027-03-01", "2027-05-05",
+    "2027-05-13", "2027-08-16", "2027-09-14", "2027-09-15", "2027-09-16",
+    "2027-10-04", "2027-10-11", "2027-12-27", "2027-12-31",
+}
+
+
+def is_krx_holiday(target_date: date) -> bool:
+    """주말(토·일) 또는 KRX 공식 휴장일 여부를 반환합니다."""
+    if target_date.weekday() >= 5:
+        return True
+    return target_date.strftime("%Y-%m-%d") in KRX_HOLIDAYS
 
 # 매수2국면 모의 매매일지 & 백테스트 상수
 SIM_JOURNAL_FILE = "buy2_sim_journal.json"
@@ -338,7 +363,50 @@ st.markdown(
     .bt-pos { color: #b91c1c; }
     .bt-neg { color: #2563eb; }
     .bt-neu { color: #111827; }
-    @media (max-width: 640px) {
+    /* 모바일에서 상단 네비게이션 메뉴를 가로 한 줄(좌우 스와이프)로 유지 */
+    div[data-testid="stVerticalBlock"]:has(.top-nav-marker) div[data-testid="stHorizontalBlock"] {
+        flex-wrap: nowrap !important;
+        overflow-x: auto !important;
+        -webkit-overflow-scrolling: touch;
+        gap: 6px !important;
+        padding-bottom: 4px;
+        scrollbar-width: none;
+    }
+    div[data-testid="stVerticalBlock"]:has(.top-nav-marker) div[data-testid="stHorizontalBlock"]::-webkit-scrollbar {
+        display: none;
+    }
+    div[data-testid="stVerticalBlock"]:has(.top-nav-marker) div[data-testid="stHorizontalBlock"] > div {
+        flex: 0 0 auto !important;
+        width: auto !important;
+        min-width: max-content !important;
+    }
+    div[data-testid="stVerticalBlock"]:has(.top-nav-marker) button {
+        white-space: nowrap !important;
+        padding-left: 11px !important;
+        padding-right: 11px !important;
+        min-height: 36px !important;
+        font-size: 0.86rem !important;
+    }
+    @media (max-width: 768px) {
+        .block-container {
+            padding-top: 3.1rem !important;
+            padding-left: 0.75rem !important;
+            padding-right: 0.75rem !important;
+        }
+        .brand-bar {
+            padding: 10px 14px;
+            margin-bottom: 8px;
+        }
+        .brand-title {
+            font-size: 1.25rem;
+        }
+        .brand-sub {
+            font-size: 0.76rem;
+        }
+        .blog-link-btn {
+            font-size: 0.78rem;
+            padding: 6px 12px;
+        }
         .bt-card { padding: 16px 16px; }
         .bt-val-lg { font-size: 1.45rem; }
         .bt-val-md { font-size: 1.12rem; }
@@ -597,12 +665,33 @@ def _parse_float(val, default: float = 0.0) -> float:
 def _fetch_realtime_kr_index(index_code: str) -> dict | None:
     """
     4중 안전망으로 코스피(KOSPI) / 코스닥(KOSDAQ) 실시간 지수를 수집합니다.
-    1) 네이버 Polling API -> 2) 네이버 PC 지수 페이지 -> 3) 네이버 모바일 API -> 4) Yahoo Finance
+    휴장일(주말·공휴일)에는 호출하지 않으며, 실제 체결/거래일 날짜를 우선 사용합니다.
     """
     now_kst = datetime.now(KST)
+    if is_krx_holiday(now_kst.date()):
+        return None
     today_str = now_kst.strftime("%Y-%m-%d")
 
-    # 1) 네이버 실시간 Polling API
+    # 1) 네이버 모바일 basic API (실제 거래일 localTradedAt 제공 — 가장 정확)
+    try:
+        mob_url = f"https://m.stock.naver.com/api/index/{index_code}/basic"
+        j = _http_get_json(mob_url, timeout=6)
+        if j and j.get("closePrice"):
+            nv = _parse_float(j.get("closePrice"))
+            local_dt = str(j.get("localTradedAt", "")).strip()[:10]
+            if nv > 100 and len(local_dt) == 10 and local_dt == today_str:
+                return {
+                    "date": local_dt,
+                    "open": _parse_float(j.get("openPrice"), nv) or nv,
+                    "high": _parse_float(j.get("highPrice"), nv) or nv,
+                    "low": _parse_float(j.get("lowPrice"), nv) or nv,
+                    "close": nv,
+                    "volume": _parse_float(j.get("accumulatedTradingVolume"), 0.0),
+                }
+    except Exception:
+        pass
+
+    # 2) 네이버 실시간 Polling API (thistime에서 실제 거래일 확인)
     try:
         poll_url = f"https://polling.finance.naver.com/api/realtime?query=SERVICE_INDEX:{index_code}"
         j = _http_get_json(poll_url, timeout=6)
@@ -610,10 +699,16 @@ def _fetch_realtime_kr_index(index_code: str) -> dict | None:
             areas = j["result"].get("areas", [])
             if areas and areas[0].get("datas"):
                 d = areas[0]["datas"][0]
+                thistime = str(d.get("thistime", "")).strip()
+                rt_dt = (
+                    f"{thistime[:4]}-{thistime[4:6]}-{thistime[6:8]}"
+                    if len(thistime) >= 8 and thistime[:8].isdigit()
+                    else ""
+                )
                 nv = _parse_float(d.get("nv"))
                 if nv > 10000:
                     nv = nv / 100.0
-                if nv > 100:
+                if nv > 100 and rt_dt == today_str:
                     ov = _parse_float(d.get("ov"), nv)
                     hv = _parse_float(d.get("hv"), nv)
                     lv = _parse_float(d.get("lv"), nv)
@@ -625,7 +720,7 @@ def _fetch_realtime_kr_index(index_code: str) -> dict | None:
                         lv /= 100.0
                     aq = _parse_float(d.get("aq"), 0.0)
                     return {
-                        "date": today_str,
+                        "date": rt_dt,
                         "open": ov or nv,
                         "high": max(hv or nv, nv),
                         "low": min(lv or nv, nv),
@@ -635,47 +730,7 @@ def _fetch_realtime_kr_index(index_code: str) -> dict | None:
     except Exception:
         pass
 
-    # 2) 네이버 PC 지수 페이지
-    try:
-        pc_url = f"https://finance.naver.com/sise/sise_index.naver?code={index_code}"
-        raw = _http_get_bytes(pc_url, timeout=6)
-        if raw:
-            html = raw.decode("euc-kr", errors="ignore")
-            m = re.search(r'id="now_value"[^>]*>([0-9,\.]+)<', html)
-            if m:
-                nv = _parse_float(m.group(1))
-                if nv > 100:
-                    return {
-                        "date": today_str,
-                        "open": nv,
-                        "high": nv,
-                        "low": nv,
-                        "close": nv,
-                        "volume": 0.0,
-                    }
-    except Exception:
-        pass
-
-    # 3) 네이버 모바일 basic API
-    try:
-        mob_url = f"https://m.stock.naver.com/api/index/{index_code}/basic"
-        j = _http_get_json(mob_url, timeout=6)
-        if j and j.get("closePrice"):
-            nv = _parse_float(j.get("closePrice"))
-            local_dt = str(j.get("localTradedAt", "")).strip()[:10]
-            if nv > 100:
-                return {
-                    "date": local_dt if len(local_dt) == 10 else today_str,
-                    "open": nv,
-                    "high": nv,
-                    "low": nv,
-                    "close": nv,
-                    "volume": 0.0,
-                }
-    except Exception:
-        pass
-
-    # 4) Yahoo Finance
+    # 3) Yahoo Finance (실제 regularMarketTime 날짜 검증)
     try:
         y_sym = "%5EKS11" if index_code == "KOSPI" else "%5EKQ11"
         y_url = f"https://query1.finance.yahoo.com/v8/finance/chart/{y_sym}?range=5d&interval=1d"
@@ -685,20 +740,17 @@ def _fetch_realtime_kr_index(index_code: str) -> dict | None:
             meta = res.get("meta", {})
             nv = _parse_float(meta.get("regularMarketPrice"))
             ts = meta.get("regularMarketTime")
-            if nv > 100:
-                dt_str = (
-                    datetime.fromtimestamp(ts, tz=KST).strftime("%Y-%m-%d")
-                    if ts
-                    else today_str
-                )
-                return {
-                    "date": dt_str,
-                    "open": _parse_float(meta.get("regularMarketDayOpen"), nv) or nv,
-                    "high": _parse_float(meta.get("regularMarketDayHigh"), nv) or nv,
-                    "low": _parse_float(meta.get("regularMarketDayLow"), nv) or nv,
-                    "close": nv,
-                    "volume": _parse_float(meta.get("regularMarketVolume"), 0.0),
-                }
+            if nv > 100 and ts:
+                dt_str = datetime.fromtimestamp(ts, tz=KST).strftime("%Y-%m-%d")
+                if dt_str == today_str:
+                    return {
+                        "date": dt_str,
+                        "open": _parse_float(meta.get("regularMarketDayOpen"), nv) or nv,
+                        "high": _parse_float(meta.get("regularMarketDayHigh"), nv) or nv,
+                        "low": _parse_float(meta.get("regularMarketDayLow"), nv) or nv,
+                        "close": nv,
+                        "volume": _parse_float(meta.get("regularMarketVolume"), 0.0),
+                    }
     except Exception:
         pass
 
@@ -759,14 +811,16 @@ def load_index_data(refresh_slot: str) -> tuple[pd.DataFrame, pd.DataFrame]:
         df = df[["Open", "High", "Low", "Close", "Volume"]].copy()
         df.index = pd.to_datetime(df.index).tz_localize(None)
         df = df.dropna(subset=["Close"]).sort_index()
+        # 주말 및 KRX 공휴일 행이 섞여 들어온 경우 제거 (거래일 수 정확도 보장)
+        df = df[[not is_krx_holiday(ts.date()) for ts in df.index]]
 
-        # 평일 오전 9시 10분 이후 실시간 지수 병합
+        # 개장일(주말·공휴일 제외) 오전 9시 10분 이후에만 실시간 지수 병합
         now_kst = datetime.now(KST)
-        if now_kst.weekday() < 5 and (now_kst.hour, now_kst.minute) >= (9, 10):
+        if not is_krx_holiday(now_kst.date()) and (now_kst.hour, now_kst.minute) >= (9, 10):
             rt = _fetch_realtime_kr_index(naver_code)
             if rt and rt["close"] > 0:
                 rt_ts = pd.Timestamp(rt["date"])
-                if rt_ts >= df.index[-1]:
+                if not is_krx_holiday(rt_ts.date()) and (df.empty or rt_ts >= df.index[-1]):
                     df.loc[rt_ts, "Open"] = rt["open"]
                     df.loc[rt_ts, "High"] = rt["high"]
                     df.loc[rt_ts, "Low"] = rt["low"]
@@ -2608,65 +2662,65 @@ if "sim_journal" not in st.session_state:
 # -----------------------------------------------------------------------------
 blog_href = get_blog_url()
 st.markdown(
-    f"""
-    <div class="brand-bar">
-        <div>
-            <div class="brand-title">📈 바코드 지그미니!!!</div>
-            <div class="brand-sub">KRX 시장 분석 · 400종목 패턴 스크리너 · 차트모양 검색기</div>
-        </div>
-        <a class="blog-link-btn" href="{blog_href}" target="_blank" rel="noopener noreferrer">
-            📝 블로그 바로가기 ↗
-        </a>
-    </div>
-    """,
+    f'<div class="brand-bar">'
+    f'<div>'
+    f'<div class="brand-title">📈 바코드 지그미니!!!</div>'
+    f'<div class="brand-sub">KRX 시장 분석 · 400종목 패턴 스크리너 · 차트모양 검색기</div>'
+    f'</div>'
+    f'<a class="blog-link-btn" href="{blog_href}" target="_blank" rel="noopener noreferrer">'
+    f'📝 블로그 바로가기 ↗'
+    f'</a>'
+    f'</div>',
     unsafe_allow_html=True,
 )
 
-nav_cols = st.columns([1.2, 1.1, 1.0, 1.35, 1.25, 0.9, 0.85, 1.35])
-nav_items = [
-    ("시장 상황", "시장 상황"),
-    ("스크리너", "스크리너"),
-    ("차트북", "차트북"),
-    ("차트모양 검색기", "차트모양 검색기"),
-    ("엑셀 내보내기", "엑셀 내보내기"),
-    ("연구", "연구"),
-]
+with st.container():
+    st.markdown('<div class="top-nav-marker"></div>', unsafe_allow_html=True)
+    nav_cols = st.columns([1.2, 1.1, 1.0, 1.35, 1.25, 0.9, 0.85, 1.35])
+    nav_items = [
+        ("시장 상황", "시장 상황"),
+        ("스크리너", "스크리너"),
+        ("차트북", "차트북"),
+        ("차트모양 검색기", "차트모양 검색기"),
+        ("엑셀 내보내기", "엑셀 내보내기"),
+        ("연구", "연구"),
+    ]
 
-for col, (label, view_key) in zip(nav_cols[:6], nav_items):
-    with col:
-        btn_type = "primary" if st.session_state["view"] == view_key else "secondary"
-        if st.button(label, type=btn_type, use_container_width=True, key=f"nav_{view_key}"):
-            st.session_state["view"] = view_key
-            st.rerun()
-
-with nav_cols[6]:
-    lock_icon = "🔓" if st.session_state.get("is_unlocked", False) else "🔒"
-    with st.popover(lock_icon, use_container_width=True):
-        if st.session_state.get("is_unlocked", False):
-            st.success("관리자 로그인 상태")
-            if st.button("🔒 로그아웃", use_container_width=True, key="pop_logout"):
-                st.session_state["is_unlocked"] = False
+    for col, (label, view_key) in zip(nav_cols[:6], nav_items):
+        with col:
+            btn_type = "primary" if st.session_state["view"] == view_key else "secondary"
+            if st.button(label, type=btn_type, use_container_width=True, key=f"nav_{view_key}"):
+                st.session_state["view"] = view_key
                 st.rerun()
-        else:
-            admin_pw = get_admin_password()
-            if not admin_pw:
-                st.error("Secrets에 ADMIN_PASSWORD가 설정되어 있지 않습니다.")
-            else:
-                with st.form("top_admin_login_form", clear_on_submit=True):
-                    pw_in = st.text_input("관리자 로그인 번호", type="password", placeholder="비밀번호 입력")
-                    if st.form_submit_button("로그인", type="primary", use_container_width=True):
-                        if pw_in == admin_pw:
-                            st.session_state["is_unlocked"] = True
-                            st.rerun()
-                        else:
-                            st.error("비밀번호가 일치하지 않습니다.")
 
-with nav_cols[7]:
-    z_locked = st.session_state.get("chart_zoom_lock", True)
-    z_label = "📱 차트 잠금중" if z_locked else "🔓 차트 확대허용"
-    if st.button(z_label, use_container_width=True, key="btn_zoom_lock"):
-        st.session_state["chart_zoom_lock"] = not z_locked
-        st.rerun()
+    with nav_cols[6]:
+        lock_icon = "🔓" if st.session_state.get("is_unlocked", False) else "🔒"
+        with st.popover(lock_icon, use_container_width=True):
+            if st.session_state.get("is_unlocked", False):
+                st.success("관리자 로그인 상태")
+                if st.button("🔒 로그아웃", use_container_width=True, key="pop_logout"):
+                    st.session_state["is_unlocked"] = False
+                    st.rerun()
+            else:
+                admin_pw = get_admin_password()
+                if not admin_pw:
+                    st.error("Secrets에 ADMIN_PASSWORD가 설정되어 있지 않습니다.")
+                else:
+                    with st.form("top_admin_login_form", clear_on_submit=True):
+                        pw_in = st.text_input("관리자 로그인 번호", type="password", placeholder="비밀번호 입력")
+                        if st.form_submit_button("로그인", type="primary", use_container_width=True):
+                            if pw_in == admin_pw:
+                                st.session_state["is_unlocked"] = True
+                                st.rerun()
+                            else:
+                                st.error("비밀번호가 일치하지 않습니다.")
+
+    with nav_cols[7]:
+        z_locked = st.session_state.get("chart_zoom_lock", True)
+        z_label = "📱 차트 잠금중" if z_locked else "🔓 차트 확대허용"
+        if st.button(z_label, use_container_width=True, key="btn_zoom_lock"):
+            st.session_state["chart_zoom_lock"] = not z_locked
+            st.rerun()
 
 # -----------------------------------------------------------------------------
 # 13. 정기 스케줄 데이터 로드
@@ -2688,6 +2742,14 @@ latest_date = (
     if kospi_df is not None and not kospi_df.empty
     else datetime.now(KST).strftime("%Y-%m-%d")
 )
+now_kst_ui = datetime.now(KST)
+is_live_session = (
+    not is_krx_holiday(now_kst_ui.date())
+    and (9, 0) <= (now_kst_ui.hour, now_kst_ui.minute) < (15, 30)
+    and latest_date == now_kst_ui.strftime("%Y-%m-%d")
+)
+market_basis_label = f"{latest_date} 장중 기준" if is_live_session else f"{latest_date} 장 마감 기준"
+
 ks_cnt = int((universe_df["시장"] == "KOSPI").sum()) if not universe_df.empty else 0
 kq_cnt = int((universe_df["시장"] == "KOSDAQ").sum()) if not universe_df.empty else 0
 
@@ -2712,27 +2774,64 @@ def render_index_card(name: str, index_code: str, df: pd.DataFrame, refresh_slot
         prev_c = float(df["Close"].iloc[-2]) if len(df) >= 2 else intra_pts[0]
     svg_html = build_intraday_sparkline_svg(intra_pts, prev_c, width=148, height=44)
 
+    card_html = (
+        f'<div class="mkt-card">'
+        f'<div class="mkt-card-top">'
+        f'<div class="mkt-title">{name}</div>'
+        f'<div style="display:flex; align-items:center; gap:8px;">'
+        f'<span class="{badge_cls}">{reg}</span>'
+        f'<span style="font-size:0.88rem; color:#6b7280; font-weight:700;">{info["streak"]}거래일째</span>'
+        f'</div>'
+        f'</div>'
+        f'<div class="mkt-price-row">'
+        f'<div>'
+        f'<span class="mkt-price">{info["close"]:,.2f}</span>'
+        f'<span class="{chg_cls}">{info["pct"]:+.2f}%</span>'
+        f'</div>'
+        f'<div>{svg_html}</div>'
+        f'</div>'
+        f'<div class="mkt-sub">{info["ma_text"]}</div>'
+        f'<div class="mkt-pill">분산일 {info["dist_days"]}번 (최근 15거래일) · 1년 고점 {info["dd_1y"]:.1f}%</div>'
+        f'</div>'
+    )
+    st.markdown(card_html, unsafe_allow_html=True)
+
+
+def render_futures_block(f_data: dict) -> None:
     st.markdown(
-        f"""
-        <div class="mkt-card">
-            <div class="mkt-card-top">
-                <div class="mkt-title">{name}</div>
-                <div style="display:flex; align-items:center; gap:8px;">
-                    <span class="{badge_cls}">{reg}</span>
-                    <span style="font-size:0.88rem; color:#6b7280; font-weight:700;">{info['streak']}거래일째</span>
-                </div>
-            </div>
-            <div class="mkt-price-row">
-                <div>
-                    <span class="mkt-price">{info['close']:,.2f}</span>
-                    <span class="{chg_cls}">{info['pct']:+.2f}%</span>
-                </div>
-                <div>{svg_html}</div>
-            </div>
-            <div class="mkt-sub">{info['ma_text']}</div>
-            <div class="mkt-pill">분산일 {info['dist_days']}번 (최근 15거래일) · 1년 고점 {info['dd_1y']:.1f}%</div>
-        </div>
-        """,
+        '<div class="sec-head"><span class="sec-title">선물 현황</span>'
+        '<span class="sec-sub">코스피200 · 코스닥150</span></div>',
+        unsafe_allow_html=True,
+    )
+    fc1, fc2 = st.columns(2)
+    for col, key in ((fc1, "kospi200"), (fc2, "kosdaq150")):
+        item = f_data.get(key, {})
+        val = float(item.get("price", 0.0))
+        diff = float(item.get("diff", 0.0))
+        pct = float(item.get("pct", 0.0))
+        val_txt = f"{val:,.2f}" if val > 0 else "장중 데이터 대기"
+        chg_cls = "mkt-chg-up" if pct >= 0 else "mkt-chg-down"
+        chg_html = f'<span class="{chg_cls}">{diff:+.2f} ({pct:+.2f}%)</span>' if val > 0 else ""
+        fut_html = (
+            f'<div class="mkt-card">'
+            f'<div class="mkt-card-top">'
+            f'<div class="mkt-title">{item.get("name", key)}</div>'
+            f'<span style="font-size:0.82rem; color:#6b7280; font-weight:600;">최근월물 ({item.get("status", "연동")})</span>'
+            f'</div>'
+            f'<div style="display:flex; align-items:baseline; gap:8px; flex-wrap:wrap;">'
+            f'<span class="mkt-price" style="font-size:1.75rem;">{val_txt}</span>'
+            f'{chg_html}'
+            f'</div>'
+            f'</div>'
+        )
+        with col:
+            st.markdown(fut_html, unsafe_allow_html=True)
+
+
+if st.session_state["view"] == "시장 상황":
+    st.markdown(
+        f'<div class="sec-head"><span class="sec-title">지금 시장</span>'
+        f'<span class="sec-sub">{market_basis_label}</span></div>',
         unsafe_allow_html=True,
     )
 
