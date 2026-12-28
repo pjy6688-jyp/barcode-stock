@@ -130,289 +130,276 @@ FALLBACK_STOCKS = [
 # 2. CSS 스타일 주입
 # -----------------------------------------------------------------------------
 st.markdown(
-    """
-    <style>
-    .block-container {
-        padding-top: 4.2rem !important;
-        padding-bottom: 2.5rem;
-        max-width: 1280px;
-    }
-    .mkt-card {
-        background: #ffffff;
-        border: 1px solid #e5e8eb;
-        border-radius: 18px;
-        padding: 20px 22px;
-        box-shadow: 0 2px 12px rgba(15, 23, 42, 0.05);
-        color: #191f28;
-        margin-bottom: 12px;
-    }
-    .mkt-card-top {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        gap: 10px;
-        margin-bottom: 8px;
-    }
-    .mkt-title {
-        font-size: 1.12rem;
-        font-weight: 800;
-        color: #191f28;
-    }
-    .mkt-badge-up {
-        background: #e11d48;
-        color: #ffffff;
-        font-size: 0.82rem;
-        font-weight: 800;
-        padding: 4px 12px;
-        border-radius: 999px;
-    }
-    .mkt-badge-down {
-        background: #d92d20;
-        color: #ffffff;
-        font-size: 0.82rem;
-        font-weight: 800;
-        padding: 4px 12px;
-        border-radius: 999px;
-    }
-    .mkt-badge-neutral {
-        background: #64748b;
-        color: #ffffff;
-        font-size: 0.82rem;
-        font-weight: 800;
-        padding: 4px 12px;
-        border-radius: 999px;
-    }
-    .mkt-price-row {
-        display: flex;
-        align-items: baseline;
-        justify-content: space-between;
-        gap: 12px;
-        flex-wrap: wrap;
-        margin-bottom: 8px;
-    }
-    .mkt-price {
-        font-size: 2.0rem;
-        font-weight: 900;
-        letter-spacing: -0.5px;
-        color: #111827;
-        font-variant-numeric: tabular-nums;
-    }
-    .mkt-chg-up {
-        font-size: 1.15rem;
-        font-weight: 800;
-        color: #e11d48;
-        margin-left: 8px;
-    }
-    .mkt-chg-down {
-        font-size: 1.15rem;
-        font-weight: 800;
-        color: #2563eb;
-        margin-left: 8px;
-    }
-    .mkt-sub {
-        font-size: 0.9rem;
-        color: #4b5563;
-        margin-bottom: 10px;
-    }
-    .mkt-pill {
-        display: inline-block;
-        background: #f3f4f6;
-        color: #374151;
-        font-size: 0.84rem;
-        font-weight: 600;
-        padding: 6px 14px;
-        border-radius: 999px;
-    }
-    .sec-head {
-        display: flex;
-        align-items: baseline;
-        gap: 10px;
-        margin: 8px 0 12px 0;
-        flex-wrap: wrap;
-    }
-    .sec-title {
-        font-size: 1.45rem;
-        font-weight: 900;
-        letter-spacing: -0.4px;
-    }
-    .sec-sub {
-        font-size: 0.92rem;
-        color: #6b7280;
-        font-weight: 600;
-    }
-    .brand-bar {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-        flex-wrap: wrap;
-        margin-bottom: 14px;
-        padding: 12px 18px;
-        background: linear-gradient(135deg, #ffffff 0%, #f8fafc 100%);
-        border: 1px solid #e5e8eb;
-        border-radius: 16px;
-        box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
-    }
-    .brand-title {
-        font-size: 1.55rem;
-        font-weight: 900;
-        letter-spacing: -0.6px;
-        color: #111827;
-        margin: 0;
-        line-height: 1.2;
-    }
-    .brand-sub {
-        font-size: 0.84rem;
-        color: #6b7280;
-        font-weight: 600;
-        margin-top: 2px;
-    }
-    .blog-link-btn {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        background: #111827;
-        color: #ffffff !important;
-        text-decoration: none !important;
-        font-size: 0.88rem;
-        font-weight: 700;
-        padding: 8px 15px;
-        border-radius: 999px;
-        transition: opacity 0.15s ease;
-    }
-    .blog-link-btn:hover {
-        opacity: 0.86;
-    }
-    .bt-card {
-        background: #ffffff;
-        border: 1px solid #e5e8eb;
-        border-radius: 16px;
-        padding: 22px 26px;
-        box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
-        margin: 10px 0 18px 0;
-        color: #111827;
-    }
-    .bt-head {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        gap: 10px;
-        margin-bottom: 20px;
-        flex-wrap: wrap;
-    }
-    .bt-title {
-        display: inline-flex;
-        align-items: center;
-        gap: 9px;
-        font-size: 1.15rem;
-        font-weight: 800;
-        color: #111827;
-        letter-spacing: -0.3px;
-    }
-    .bt-icon {
-        width: 18px;
-        height: 14px;
-        border: 1.5px solid #9ca3af;
-        border-radius: 3px;
-        background: repeating-linear-gradient(
-            -45deg,
-            #d1d5db,
-            #d1d5db 2px,
-            #ffffff 2px,
-            #ffffff 5px
-        );
-        display: inline-block;
-    }
-    .bt-period {
-        font-size: 0.92rem;
-        font-weight: 600;
-        color: #6b7280;
-        font-variant-numeric: tabular-nums;
-    }
-    .bt-grid {
-        display: grid;
-        grid-template-columns: repeat(3, 1fr);
-        gap: 16px;
-    }
-    .bt-lbl {
-        font-size: 0.92rem;
-        font-weight: 600;
-        color: #6b7280;
-        margin-bottom: 6px;
-    }
-    .bt-val-lg {
-        font-size: 2.05rem;
-        font-weight: 900;
-        letter-spacing: -0.6px;
-        line-height: 1.15;
-        font-variant-numeric: tabular-nums;
-    }
-    .bt-val-md {
-        font-size: 1.4rem;
-        font-weight: 800;
-        letter-spacing: -0.4px;
-        color: #111827;
-        line-height: 1.2;
-        font-variant-numeric: tabular-nums;
-    }
-    .bt-divider {
-        border: none;
-        border-top: 1px solid #f1f5f9;
-        margin: 20px 0 18px 0;
-    }
-    .bt-pos { color: #b91c1c; }
-    .bt-neg { color: #2563eb; }
-    .bt-neu { color: #111827; }
-    /* 모바일에서 상단 네비게이션 메뉴를 가로 한 줄(좌우 스와이프)로 유지 */
-    div[data-testid="stVerticalBlock"]:has(.top-nav-marker) div[data-testid="stHorizontalBlock"] {
-        flex-wrap: nowrap !important;
-        overflow-x: auto !important;
-        -webkit-overflow-scrolling: touch;
-        gap: 6px !important;
-        padding-bottom: 4px;
-        scrollbar-width: none;
-    }
-    div[data-testid="stVerticalBlock"]:has(.top-nav-marker) div[data-testid="stHorizontalBlock"]::-webkit-scrollbar {
-        display: none;
-    }
-    div[data-testid="stVerticalBlock"]:has(.top-nav-marker) div[data-testid="stHorizontalBlock"] > div {
-        flex: 0 0 auto !important;
-        width: auto !important;
-        min-width: max-content !important;
-    }
-    div[data-testid="stVerticalBlock"]:has(.top-nav-marker) button {
-        white-space: nowrap !important;
-        padding-left: 11px !important;
-        padding-right: 11px !important;
-        min-height: 36px !important;
-        font-size: 0.86rem !important;
-    }
-    @media (max-width: 768px) {
-        .block-container {
-            padding-top: 3.1rem !important;
-            padding-left: 0.75rem !important;
-            padding-right: 0.75rem !important;
-        }
-        .brand-bar {
-            padding: 10px 14px;
-            margin-bottom: 8px;
-        }
-        .brand-title {
-            font-size: 1.25rem;
-        }
-        .brand-sub {
-            font-size: 0.76rem;
-        }
-        .blog-link-btn {
-            font-size: 0.78rem;
-            padding: 6px 12px;
-        }
-        .bt-card { padding: 16px 16px; }
-        .bt-val-lg { font-size: 1.45rem; }
-        .bt-val-md { font-size: 1.12rem; }
-    }
-    </style>
-    """,
+    "<style>\n"
+    "/* 우측 상단 GitHub · Fork · 코드 보기 툴바 숨김 */\n"
+    "[data-testid='stToolbarActions'], .stToolbarActions, #MainMenu, footer {\n"
+    "    display: none !important;\n"
+    "}\n"
+    "header[data-testid='stHeader'] a[href*='github'] {\n"
+    "    display: none !important;\n"
+    "}\n"
+    ".block-container {\n"
+    "    padding-top: 2.8rem !important;\n"
+    "    padding-bottom: 2.5rem;\n"
+    "    max-width: 1280px;\n"
+    "}\n"
+    ".mkt-card {\n"
+    "    background: #ffffff;\n"
+    "    border: 1px solid #e5e8eb;\n"
+    "    border-radius: 18px;\n"
+    "    padding: 20px 22px;\n"
+    "    box-shadow: 0 2px 12px rgba(15, 23, 42, 0.05);\n"
+    "    color: #191f28;\n"
+    "    margin-bottom: 12px;\n"
+    "}\n"
+    ".mkt-card-top {\n"
+    "    display: flex;\n"
+    "    justify-content: space-between;\n"
+    "    align-items: center;\n"
+    "    gap: 10px;\n"
+    "    margin-bottom: 8px;\n"
+    "}\n"
+    ".mkt-title {\n"
+    "    font-size: 1.12rem;\n"
+    "    font-weight: 800;\n"
+    "    color: #191f28;\n"
+    "}\n"
+    ".mkt-badge-up {\n"
+    "    background: #e11d48;\n"
+    "    color: #ffffff;\n"
+    "    font-size: 0.82rem;\n"
+    "    font-weight: 800;\n"
+    "    padding: 4px 12px;\n"
+    "    border-radius: 999px;\n"
+    "}\n"
+    ".mkt-badge-down {\n"
+    "    background: #d92d20;\n"
+    "    color: #ffffff;\n"
+    "    font-size: 0.82rem;\n"
+    "    font-weight: 800;\n"
+    "    padding: 4px 12px;\n"
+    "    border-radius: 999px;\n"
+    "}\n"
+    ".mkt-badge-neutral {\n"
+    "    background: #64748b;\n"
+    "    color: #ffffff;\n"
+    "    font-size: 0.82rem;\n"
+    "    font-weight: 800;\n"
+    "    padding: 4px 12px;\n"
+    "    border-radius: 999px;\n"
+    "}\n"
+    ".mkt-price-row {\n"
+    "    display: flex;\n"
+    "    align-items: baseline;\n"
+    "    justify-content: space-between;\n"
+    "    gap: 12px;\n"
+    "    flex-wrap: wrap;\n"
+    "    margin-bottom: 8px;\n"
+    "}\n"
+    ".mkt-price {\n"
+    "    font-size: 2.0rem;\n"
+    "    font-weight: 900;\n"
+    "    letter-spacing: -0.5px;\n"
+    "    color: #111827;\n"
+    "    font-variant-numeric: tabular-nums;\n"
+    "}\n"
+    ".mkt-chg-up {\n"
+    "    font-size: 1.15rem;\n"
+    "    font-weight: 800;\n"
+    "    color: #e11d48;\n"
+    "    margin-left: 8px;\n"
+    "}\n"
+    ".mkt-chg-down {\n"
+    "    font-size: 1.15rem;\n"
+    "    font-weight: 800;\n"
+    "    color: #2563eb;\n"
+    "    margin-left: 8px;\n"
+    "}\n"
+    ".mkt-sub {\n"
+    "    font-size: 0.9rem;\n"
+    "    color: #4b5563;\n"
+    "    margin-bottom: 10px;\n"
+    "}\n"
+    ".mkt-pill {\n"
+    "    display: inline-block;\n"
+    "    background: #f3f4f6;\n"
+    "    color: #374151;\n"
+    "    font-size: 0.84rem;\n"
+    "    font-weight: 600;\n"
+    "    padding: 6px 14px;\n"
+    "    border-radius: 999px;\n"
+    "}\n"
+    ".sec-head {\n"
+    "    display: flex;\n"
+    "    align-items: baseline;\n"
+    "    gap: 10px;\n"
+    "    margin: 8px 0 12px 0;\n"
+    "    flex-wrap: wrap;\n"
+    "}\n"
+    ".sec-title {\n"
+    "    font-size: 1.45rem;\n"
+    "    font-weight: 900;\n"
+    "    letter-spacing: -0.4px;\n"
+    "}\n"
+    ".sec-sub {\n"
+    "    font-size: 0.92rem;\n"
+    "    color: #6b7280;\n"
+    "    font-weight: 600;\n"
+    "}\n"
+    ".brand-bar {\n"
+    "    display: flex;\n"
+    "    align-items: center;\n"
+    "    justify-content: space-between;\n"
+    "    gap: 12px;\n"
+    "    flex-wrap: wrap;\n"
+    "    margin-bottom: 12px;\n"
+    "    padding: 12px 18px;\n"
+    "    background: linear-gradient(135deg, #ffffff 0%, #f8fafc 100%);\n"
+    "    border: 1px solid #e5e8eb;\n"
+    "    border-radius: 16px;\n"
+    "    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);\n"
+    "}\n"
+    ".brand-title {\n"
+    "    font-size: 1.55rem;\n"
+    "    font-weight: 900;\n"
+    "    letter-spacing: -0.6px;\n"
+    "    color: #111827;\n"
+    "    margin: 0;\n"
+    "    line-height: 1.2;\n"
+    "}\n"
+    ".brand-sub {\n"
+    "    font-size: 0.84rem;\n"
+    "    color: #6b7280;\n"
+    "    font-weight: 600;\n"
+    "    margin-top: 2px;\n"
+    "}\n"
+    ".blog-link-btn {\n"
+    "    display: inline-flex;\n"
+    "    align-items: center;\n"
+    "    gap: 6px;\n"
+    "    background: #111827;\n"
+    "    color: #ffffff !important;\n"
+    "    text-decoration: none !important;\n"
+    "    font-size: 0.88rem;\n"
+    "    font-weight: 700;\n"
+    "    padding: 8px 15px;\n"
+    "    border-radius: 999px;\n"
+    "    transition: opacity 0.15s ease;\n"
+    "}\n"
+    ".blog-link-btn:hover { opacity: 0.86; }\n"
+    ".bt-card {\n"
+    "    background: #ffffff;\n"
+    "    border: 1px solid #e5e8eb;\n"
+    "    border-radius: 16px;\n"
+    "    padding: 22px 26px;\n"
+    "    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);\n"
+    "    margin: 10px 0 18px 0;\n"
+    "    color: #111827;\n"
+    "}\n"
+    ".bt-head {\n"
+    "    display: flex;\n"
+    "    justify-content: space-between;\n"
+    "    align-items: center;\n"
+    "    gap: 10px;\n"
+    "    margin-bottom: 20px;\n"
+    "    flex-wrap: wrap;\n"
+    "}\n"
+    ".bt-title {\n"
+    "    display: inline-flex;\n"
+    "    align-items: center;\n"
+    "    gap: 9px;\n"
+    "    font-size: 1.15rem;\n"
+    "    font-weight: 800;\n"
+    "    color: #111827;\n"
+    "    letter-spacing: -0.3px;\n"
+    "}\n"
+    ".bt-icon {\n"
+    "    width: 18px;\n"
+    "    height: 14px;\n"
+    "    border: 1.5px solid #9ca3af;\n"
+    "    border-radius: 3px;\n"
+    "    background: repeating-linear-gradient(-45deg, #d1d5db, #d1d5db 2px, #ffffff 2px, #ffffff 5px);\n"
+    "    display: inline-block;\n"
+    "}\n"
+    ".bt-period {\n"
+    "    font-size: 0.92rem;\n"
+    "    font-weight: 600;\n"
+    "    color: #6b7280;\n"
+    "    font-variant-numeric: tabular-nums;\n"
+    "}\n"
+    ".bt-grid {\n"
+    "    display: grid;\n"
+    "    grid-template-columns: repeat(3, 1fr);\n"
+    "    gap: 16px;\n"
+    "}\n"
+    ".bt-lbl {\n"
+    "    font-size: 0.92rem;\n"
+    "    font-weight: 600;\n"
+    "    color: #6b7280;\n"
+    "    margin-bottom: 6px;\n"
+    "}\n"
+    ".bt-val-lg {\n"
+    "    font-size: 2.05rem;\n"
+    "    font-weight: 900;\n"
+    "    letter-spacing: -0.6px;\n"
+    "    line-height: 1.15;\n"
+    "    font-variant-numeric: tabular-nums;\n"
+    "}\n"
+    ".bt-val-md {\n"
+    "    font-size: 1.4rem;\n"
+    "    font-weight: 800;\n"
+    "    letter-spacing: -0.4px;\n"
+    "    color: #111827;\n"
+    "    line-height: 1.2;\n"
+    "    font-variant-numeric: tabular-nums;\n"
+    "}\n"
+    ".bt-divider {\n"
+    "    border: none;\n"
+    "    border-top: 1px solid #f1f5f9;\n"
+    "    margin: 20px 0 18px 0;\n"
+    "}\n"
+    ".bt-pos { color: #b91c1c; }\n"
+    ".bt-neg { color: #2563eb; }\n"
+    ".bt-neu { color: #111827; }\n"
+    "/* 모바일 전용: 상단 네비게이션 컨테이너(.st-key-top_nav_bar)만 가로 한 줄 스와이프 적용 */\n"
+    "@media (max-width: 768px) {\n"
+    "    .block-container {\n"
+    "        padding-top: 2.2rem !important;\n"
+    "        padding-left: 0.75rem !important;\n"
+    "        padding-right: 0.75rem !important;\n"
+    "    }\n"
+    "    .brand-bar { padding: 10px 14px; margin-bottom: 8px; }\n"
+    "    .brand-title { font-size: 1.25rem; }\n"
+    "    .brand-sub { font-size: 0.76rem; }\n"
+    "    .blog-link-btn { font-size: 0.78rem; padding: 6px 12px; }\n"
+    "    .bt-card { padding: 16px 16px; }\n"
+    "    .bt-val-lg { font-size: 1.45rem; }\n"
+    "    .bt-val-md { font-size: 1.12rem; }\n"
+    "    .st-key-top_nav_bar div[data-testid='stHorizontalBlock'] {\n"
+    "        flex-wrap: nowrap !important;\n"
+    "        overflow-x: auto !important;\n"
+    "        -webkit-overflow-scrolling: touch;\n"
+    "        gap: 6px !important;\n"
+    "        padding-bottom: 4px;\n"
+    "        scrollbar-width: none;\n"
+    "    }\n"
+    "    .st-key-top_nav_bar div[data-testid='stHorizontalBlock']::-webkit-scrollbar {\n"
+    "        display: none;\n"
+    "    }\n"
+    "    .st-key-top_nav_bar div[data-testid='stHorizontalBlock'] > div {\n"
+    "        flex: 0 0 auto !important;\n"
+    "        width: auto !important;\n"
+    "        min-width: max-content !important;\n"
+    "    }\n"
+    "    .st-key-top_nav_bar button {\n"
+    "        white-space: nowrap !important;\n"
+    "        padding-left: 11px !important;\n"
+    "        padding-right: 11px !important;\n"
+    "        min-height: 36px !important;\n"
+    "        font-size: 0.86rem !important;\n"
+    "    }\n"
+    "}\n"
+    "</style>",
     unsafe_allow_html=True,
 )
 
@@ -2674,8 +2661,12 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-with st.container():
-    st.markdown('<div class="top-nav-marker"></div>', unsafe_allow_html=True)
+try:
+    nav_box = st.container(key="top_nav_bar")
+except TypeError:
+    nav_box = st.container()
+
+with nav_box:
     nav_cols = st.columns([1.2, 1.1, 1.0, 1.35, 1.25, 0.9, 0.85, 1.35])
     nav_items = [
         ("시장 상황", "시장 상황"),
@@ -2832,47 +2823,6 @@ if st.session_state["view"] == "시장 상황":
     st.markdown(
         f'<div class="sec-head"><span class="sec-title">지금 시장</span>'
         f'<span class="sec-sub">{market_basis_label}</span></div>',
-        unsafe_allow_html=True,
-    )
-
-
-def render_futures_block(f_data: dict) -> None:
-    st.markdown(
-        '<div class="sec-head"><span class="sec-title">선물 현황</span>'
-        '<span class="sec-sub">코스피200 · 코스닥150</span></div>',
-        unsafe_allow_html=True,
-    )
-    fc1, fc2 = st.columns(2)
-    for col, key in ((fc1, "kospi200"), (fc2, "kosdaq150")):
-        item = f_data.get(key, {})
-        val = float(item.get("price", 0.0))
-        diff = float(item.get("diff", 0.0))
-        pct = float(item.get("pct", 0.0))
-        val_txt = f"{val:,.2f}" if val > 0 else "장중 데이터 대기"
-        chg_cls = "mkt-chg-up" if pct >= 0 else "mkt-chg-down"
-        chg_html = f'<span class="{chg_cls}">{diff:+.2f} ({pct:+.2f}%)</span>' if val > 0 else ""
-        with col:
-            st.markdown(
-                f"""
-                <div class="mkt-card">
-                    <div class="mkt-card-top">
-                        <div class="mkt-title">{item.get('name', key)}</div>
-                        <span style="font-size:0.82rem; color:#6b7280; font-weight:600;">최근월물 ({item.get('status', '연동')})</span>
-                    </div>
-                    <div style="display:flex; align-items:baseline; gap:8px; flex-wrap:wrap;">
-                        <span class="mkt-price" style="font-size:1.75rem;">{val_txt}</span>
-                        {chg_html}
-                    </div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-
-
-if st.session_state["view"] == "시장 상황":
-    st.markdown(
-        f'<div class="sec-head"><span class="sec-title">지금 시장</span>'
-        f'<span class="sec-sub">{latest_date} 기준</span></div>',
         unsafe_allow_html=True,
     )
 
@@ -3615,49 +3565,26 @@ elif st.session_state["view"] == "연구":
                 cagr_v = bt_stat["cagr_pct"]
                 payoff_txt = f"{bt_stat['payoff_ratio']:.2f}배" if bt_stat["payoff_ratio"] > 0 else "-"
 
-                st.markdown(
-                    f"""
-                    <div class="bt-card">
-                        <div class="bt-head">
-                            <div class="bt-title">
-                                <span class="bt-icon"></span>
-                                <span>백테스트</span>
-                            </div>
-                            <div class="bt-period">{bt_stat['period_label']}</div>
-                        </div>
-                        <div class="bt-grid">
-                            <div>
-                                <div class="bt-lbl">누적 수익률</div>
-                                <div class="bt-val-lg {cum_cls}">{cum_ret:+.1f}%</div>
-                            </div>
-                            <div>
-                                <div class="bt-lbl">최대 낙폭(MDD)</div>
-                                <div class="bt-val-lg bt-neg">{bt_stat['mdd_pct']:.1f}%</div>
-                            </div>
-                            <div>
-                                <div class="bt-lbl">승률</div>
-                                <div class="bt-val-lg bt-neu">{win_disp:.1f}%</div>
-                            </div>
-                        </div>
-                        <hr class="bt-divider" />
-                        <div class="bt-grid">
-                            <div>
-                                <div class="bt-lbl">연평균(CAGR)</div>
-                                <div class="bt-val-md">{cagr_v:+.1f}%</div>
-                            </div>
-                            <div>
-                                <div class="bt-lbl">거래 수</div>
-                                <div class="bt-val-md">{bt_stat['total_trades']:,}건</div>
-                            </div>
-                            <div>
-                                <div class="bt-lbl">평균 이익÷평균 손실</div>
-                                <div class="bt-val-md">{payoff_txt}</div>
-                            </div>
-                        </div>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
+                bt_card_html = (
+                    f'<div class="bt-card">'
+                    f'<div class="bt-head">'
+                    f'<div class="bt-title"><span class="bt-icon"></span><span>백테스트</span></div>'
+                    f'<div class="bt-period">{bt_stat["period_label"]}</div>'
+                    f'</div>'
+                    f'<div class="bt-grid">'
+                    f'<div><div class="bt-lbl">누적 수익률</div><div class="bt-val-lg {cum_cls}">{cum_ret:+.1f}%</div></div>'
+                    f'<div><div class="bt-lbl">최대 낙폭(MDD)</div><div class="bt-val-lg bt-neg">{bt_stat["mdd_pct"]:.1f}%</div></div>'
+                    f'<div><div class="bt-lbl">승률</div><div class="bt-val-lg bt-neu">{win_disp:.1f}%</div></div>'
+                    f'</div>'
+                    f'<hr class="bt-divider" />'
+                    f'<div class="bt-grid">'
+                    f'<div><div class="bt-lbl">연평균(CAGR)</div><div class="bt-val-md">{cagr_v:+.1f}%</div></div>'
+                    f'<div><div class="bt-lbl">거래 수</div><div class="bt-val-md">{bt_stat["total_trades"]:,}건</div></div>'
+                    f'<div><div class="bt-lbl">평균 이익÷평균 손실</div><div class="bt-val-md">{payoff_txt}</div></div>'
+                    f'</div>'
+                    f'</div>'
                 )
+                st.markdown(bt_card_html, unsafe_allow_html=True)
 
                 # 총 수익금 · 실현/평가 손익 보조 요약
                 bm1, bm2, bm3 = st.columns(3)
@@ -3798,17 +3725,15 @@ elif st.session_state["view"] == "연구":
             with st.expander("📖 키움증권 공식 REST API 발급 및 Streamlit Secrets 영구 저장 방법"):
                 server_ip = get_server_outbound_ip()
                 st.markdown(
-                    f"""
-                    1. **[키움증권 REST API 포털(openapi.kiwoom.com)](https://openapi.kiwoom.com)** 로그인 → **모의투자 또는 실전투자 신청** → **AppKey / SecretKey 발급**
-                    2. **IP 등록 안내**: 키움 REST API는 접속 IP 등록이 필요합니다. 현재 이 사이트 서버의 외부 IP는 **`{server_ip}`** 입니다.
-                    3. **Streamlit Secrets 영구 저장**: 우측 하단 **`Manage app`** → **`⋮`** → **`Settings`** → **`Secrets`**에 아래 내용을 입력하고 저장하세요.
-                    ```toml
-                    ADMIN_PASSWORD = "원하는_관리자_비밀번호"
-                    KIWOOM_ENV = "mock"
-                    KIWOOM_APP_KEY = "발급받은_앱키"
-                    KIWOOM_SECRET_KEY = "발급받은_시크릿키"
-                    ```
-                    """
+                    f"1. **[키움증권 REST API 포털(openapi.kiwoom.com)](https://openapi.kiwoom.com)** 로그인 → **모의투자 또는 실전투자 신청** → **AppKey / SecretKey 발급**\n"
+                    f"2. **IP 등록 안내**: 키움 REST API는 접속 IP 등록이 필요합니다. 현재 이 사이트 서버의 외부 IP는 **`{server_ip}`** 입니다.\n"
+                    f"3. **Streamlit Secrets 영구 저장**: 우측 하단 **`Manage app`** → **`⋮`** → **`Settings`** → **`Secrets`**에 아래 내용을 입력하고 저장하세요.\n\n"
+                    f"```toml\n"
+                    f"ADMIN_PASSWORD = \"원하는_관리자_비밀번호\"\n"
+                    f"KIWOOM_ENV = \"mock\"\n"
+                    f"KIWOOM_APP_KEY = \"발급받은_앱키\"\n"
+                    f"KIWOOM_SECRET_KEY = \"발급받은_시크릿키\"\n"
+                    f"```"
                 )
 
         # --- TAB 4: 연구 메모 & 캐시 관리 ---
