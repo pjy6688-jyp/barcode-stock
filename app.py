@@ -414,6 +414,37 @@ st.markdown(
     "    margin: 6px 0 14px 0;\n"
     "    line-height: 1.6;\n"
     "}\n"
+    "/* 마크 미너비니 VCP 다크 카드 · 윌리엄 오닐 살 자리 배너 */\n"
+    ".vcp-dark-head {\n"
+    "    background: #131518;\n"
+    "    color: #f8fafc;\n"
+    "    padding: 16px 20px 12px 20px;\n"
+    "    border-radius: 12px 12px 0 0;\n"
+    "    border: 1px solid #26292e;\n"
+    "    border-bottom: none;\n"
+    "}\n"
+    ".vcp-dark-panel {\n"
+    "    background: #131518;\n"
+    "    color: #f1f5f9;\n"
+    "    padding: 14px 18px;\n"
+    "    border-radius: 0 0 12px 12px;\n"
+    "    border: 1px solid #26292e;\n"
+    "    border-top: none;\n"
+    "    min-height: 370px;\n"
+    "    box-sizing: border-box;\n"
+    "    font-size: 13.5px;\n"
+    "}\n"
+    ".cwh-banner {\n"
+    "    background: #f8fafc;\n"
+    "    border: 1px solid #e2e8f0;\n"
+    "    border-left: 4px solid #e11d48;\n"
+    "    border-radius: 12px;\n"
+    "    padding: 12px 16px;\n"
+    "    margin: 6px 0 10px 0;\n"
+    "    color: #111827;\n"
+    "    font-size: 0.9rem;\n"
+    "    line-height: 1.55;\n"
+    "}\n"
     "/* 모바일 전용: 상단 네비게이션 컨테이너(.st-key-top_nav_bar)만 가로 한 줄 스와이프 적용 */\n"
     "@media (max-width: 768px) {\n"
     "    .block-container {\n"
@@ -428,6 +459,7 @@ st.markdown(
     "    .bt-card { padding: 16px 16px; }\n"
     "    .bt-val-lg { font-size: 1.45rem; }\n"
     "    .bt-val-md { font-size: 1.12rem; }\n"
+    "    .vcp-dark-panel { min-height: auto; }\n"
     "    .st-key-top_nav_bar div[data-testid='stHorizontalBlock'] {\n"
     "        flex-wrap: nowrap !important;\n"
     "        overflow-x: auto !important;\n"
@@ -1093,7 +1125,7 @@ def analyze_ftd_series(df: pd.DataFrame, corr_threshold: float = 0.06, ftd_min_g
                     active_ftd["succeeded"] = True
                     active_ftd["success_date"] = dt_str
                     active_ftd["result_code"] = "SUCCESS_HOLD"
-                    active_ftd["result_text"] = f"성공 · 유지 중"
+                    active_ftd["result_text"] = "성공 · 유지 중"
                     active_ftd["result_detail"] = f"{dt.strftime('%y-%m-%d')} · 조정 전 고점 회복"
 
                 # 실패 / 재조정 판정
@@ -1337,7 +1369,10 @@ def build_ftd_chart(
     focus_date: str | None = None,
 ) -> go.Figure:
     """
-    이미지 스타일의 FTD 확인 OHLC + 거래량 + 이벤트 라벨 + 기준선 차트를 생성합니다.
+    FTD 확인 3단 차트:
+      - Row 1 (64%): OHLC 바 + 우측 기준선 (코멘트가 가격 봉을 가리지 않도록 완전 분리)
+      - Row 2 (14%): 거래량 (FTD 초록 강조 + 단발성 이상치 스파이크 98분위수 보정)
+      - Row 3 (22%): 하단 코멘트 전용 트랙 (D1 / FTD / DD / Correction / Rejected 3단 레인 자동 분산)
     """
     if df is None or df.empty:
         fig = go.Figure()
@@ -1359,17 +1394,19 @@ def build_ftd_chart(
         sub = work.tail(take_n).copy()
 
     x_lbls = [d.strftime("%Y-%m-%d") for d in sub.index]
+    x_to_idx = {d: i for i, d in enumerate(x_lbls)}
     x_set = set(x_lbls)
     ftd_date_set = {r["ftd_date"] for r in analysis.get("ftd_records", [])}
 
     fig = make_subplots(
-        rows=2,
+        rows=3,
         cols=1,
         shared_xaxes=True,
         vertical_spacing=0.02,
-        row_heights=[0.83, 0.17],
+        row_heights=[0.64, 0.14, 0.22],
     )
 
+    # Row 1: OHLC 바 (가격 차트 영역 깨끗하게 유지)
     fig.add_trace(
         go.Ohlc(
             x=x_lbls,
@@ -1379,7 +1416,7 @@ def build_ftd_chart(
             close=sub["Close"],
             increasing_line_color="#dc2626",
             decreasing_line_color="#2563eb",
-            line=dict(width=1.3),
+            line=dict(width=1.35),
             name="지수",
             showlegend=False,
         ),
@@ -1387,69 +1424,106 @@ def build_ftd_chart(
         col=1,
     )
 
+    # Row 2: 거래량 (극단 스파이크 보정으로 일반 거래량 막대 가독성 유지)
+    vol_raw = sub["Volume"].fillna(0.0).astype(float).values
+    pos_vols = vol_raw[vol_raw > 0]
+    vol_cap = float(np.nanpercentile(pos_vols, 98)) * 1.25 if len(pos_vols) >= 5 else float(np.max(vol_raw) if len(vol_raw) else 1.0)
+    vol_disp = np.minimum(vol_raw, max(vol_cap, 1.0))
     vol_colors = ["#16a34a" if d in ftd_date_set else "#cbd5e1" for d in x_lbls]
+
     fig.add_trace(
         go.Bar(
             x=x_lbls,
-            y=sub["Volume"],
+            y=vol_disp,
+            customdata=vol_raw,
             marker_color=vol_colors,
             name="거래량",
+            hovertemplate="거래량: %{customdata:,.0f}<extra></extra>",
             showlegend=False,
         ),
         row=2,
         col=1,
     )
 
-    # 가격 범위 및 이벤트 라벨 배치
-    p_min = float(sub["Low"].min())
-    p_max = float(sub["High"].max())
-    p_span = max(p_max - p_min, p_max * 0.05, 1.0)
+    # Row 3: 하단 코멘트 전용 트랙 (동일 x축 카테고리 동기화용 투명 트레이스)
+    fig.add_trace(
+        go.Scatter(
+            x=x_lbls,
+            y=[0.5] * len(x_lbls),
+            mode="markers",
+            marker=dict(opacity=0),
+            hoverinfo="skip",
+            showlegend=False,
+        ),
+        row=3,
+        col=1,
+    )
 
-    # 기간이 길 때는 중요 라벨(FTD, Correction, Rejected) 위주로 표시하여 가독성 유지
+    # 하단 코멘트 배치 (3개 수평 레인 자동 분산으로 글자끼리 겹침 방지)
     dense_view = len(sub) > 360
     color_map = {
         "D1": "#111827",
         "D1_PINK": "#db2777",
         "D7": "#374151",
-        "FTD": "#111827",
+        "FTD": "#0f172a",
         "DD": "#d97706",
         "REJECTED": "#dc2626",
         "CORRECTION": "#0284c7",
-    }
-    offset_map = {
-        "D1": 0.04,
-        "D1_PINK": 0.06,
-        "D7": 0.04,
-        "DD": 0.04,
-        "FTD": 0.09,
-        "REJECTED": 0.13,
-        "CORRECTION": 0.17,
     }
 
     vis_events = [ev for ev in analysis.get("events", []) if ev["date"] in x_set]
     if dense_view:
         vis_events = [ev for ev in vis_events if ev["kind"] in ("FTD", "CORRECTION", "REJECTED")]
+    vis_events = vis_events[-45:]
+    vis_events.sort(key=lambda ev: x_to_idx[ev["date"]])
 
-    # 너무 많은 주석이 몰리지 않도록 최대 45개 제한 (최근 우선)
-    for ev in vis_events[-45:]:
+    lanes_y = [0.80, 0.48, 0.16]
+    lane_last_idx = [-999, -999, -999]
+    min_gap = max(5, len(x_lbls) // 16)
+
+    for ev in vis_events:
+        dt_str = ev["date"]
+        idx = x_to_idx[dt_str]
         kind = ev["kind"]
-        y_pos = float(ev["low"]) - p_span * offset_map.get(kind, 0.06)
+
+        chosen_lane = None
+        for li in range(len(lanes_y)):
+            if idx - lane_last_idx[li] >= min_gap:
+                chosen_lane = li
+                break
+        if chosen_lane is None:
+            chosen_lane = int(np.argmin(lane_last_idx))
+
+        lane_last_idx[chosen_lane] = idx
+        y_pos = lanes_y[chosen_lane]
+        lbl_txt = f"<b>{ev['label']}</b>" if kind == "FTD" else ev["label"]
+        txt_color = color_map.get(kind, "#111827")
+
+        # 하단 코멘트에서 위쪽 거래량/가격 방향으로 얇은 세로 점선 연결
+        fig.add_shape(
+            type="line",
+            x0=dt_str,
+            x1=dt_str,
+            y0=y_pos + 0.12,
+            y1=1.05,
+            xref="x3",
+            yref="y3",
+            line=dict(color="rgba(148,163,184,0.45)", width=1, dash="dot"),
+        )
         fig.add_annotation(
-            x=ev["date"],
+            x=dt_str,
             y=y_pos,
-            text=ev["label"],
-            showarrow=True,
-            arrowhead=0,
-            arrowwidth=0.8,
-            arrowcolor="#cbd5e1",
-            ax=0,
-            ay=18 if kind in ("D1", "D7", "DD") else 28,
-            font=dict(size=10, color=color_map.get(kind, "#111827"), family="sans-serif"),
-            row=1,
-            col=1,
+            xref="x3",
+            yref="y3",
+            text=lbl_txt,
+            showarrow=False,
+            font=dict(size=10, color=txt_color, family="sans-serif"),
+            align="center",
+            bgcolor="rgba(255,255,255,0.92)",
+            borderpad=1,
         )
 
-    # 현재 상태별 우측 수평 기준선 표시 (과거 특정 구간 점프 중이 아닐 때)
+    # 현재 상태별 우측 수평 기준선 표시 (Row 1)
     if not focus_date and len(x_lbls) >= 10:
         x_end = x_lbls[-1]
         x_line_start = x_lbls[max(0, len(x_lbls) - 25)]
@@ -1478,7 +1552,7 @@ def build_ftd_chart(
                 xanchor="right",
                 yanchor="bottom",
                 font=dict(size=10.5, color=color, family="sans-serif"),
-                bgcolor="rgba(255,255,255,0.85)",
+                bgcolor="rgba(255,255,255,0.88)",
                 row=1,
                 col=1,
             )
@@ -1496,7 +1570,7 @@ def build_ftd_chart(
         fig.add_vline(x=focus_date, line_dash="dot", line_color="#16a34a", line_width=1.5)
 
     fig.update_layout(
-        height=470,
+        height=550,
         xaxis_rangeslider_visible=False,
         margin=dict(l=10, r=64, t=12, b=18),
         plot_bgcolor="#ffffff",
@@ -1506,6 +1580,7 @@ def build_ftd_chart(
     fig.update_xaxes(type="category", nticks=7, showgrid=False)
     fig.update_yaxes(side="right", showgrid=True, gridcolor="#f1f5f9", row=1, col=1)
     fig.update_yaxes(side="right", showgrid=False, showticklabels=False, row=2, col=1)
+    fig.update_yaxes(range=[0.0, 1.08], showgrid=False, showticklabels=False, zeroline=False, row=3, col=1)
     return fig
 
 
@@ -2348,7 +2423,7 @@ def load_krx_universe_data(refresh_slot: str, kw_flag: str):
 
 
 # -----------------------------------------------------------------------------
-# 7. 시장 국면 분석 & 차트 생성기
+# 7. 시장 국면 분석 · 차트 생성기 · VCP 다크 카드 · 윌리엄 오닐 살 자리 분석
 # -----------------------------------------------------------------------------
 def classify_daily_regimes(df: pd.DataFrame) -> dict:
     """코스피/코스닥 지수의 상승·중립·하락 국면 및 분산일을 계산합니다."""
@@ -2566,6 +2641,620 @@ def render_chart(fig: go.Figure, key: str | None = None) -> None:
     )
 
 
+def round_krx_tick(price: float, mode: str = "nearest") -> int:
+    """KRX 호가 단위에 맞춰 가격 반올림/올림/내림"""
+    if price <= 0 or math.isnan(price):
+        return 0
+    if price < 2000:
+        tick = 1
+    elif price < 5000:
+        tick = 5
+    elif price < 20000:
+        tick = 10
+    elif price < 50000:
+        tick = 50
+    elif price < 200000:
+        tick = 100
+    elif price < 500000:
+        tick = 500
+    else:
+        tick = 1000
+
+    if mode == "up":
+        return int(math.ceil(price / tick) * tick)
+    if mode == "down":
+        return int(math.floor(price / tick) * tick)
+    return int(round(price / tick) * tick)
+
+
+def is_index_above_ma200(df: pd.DataFrame) -> bool:
+    """코스피 지수가 200일 이동평균선 위에 있는지 판정합니다."""
+    if df is None or len(df) < 50:
+        return True
+    close = df["Close"].astype(float)
+    win = min(200, len(close))
+    ma200 = float(close.rolling(win).mean().iloc[-1])
+    return bool(float(close.iloc[-1]) >= ma200)
+
+
+def analyze_vcp_setup(
+    df: pd.DataFrame,
+    kospi_above_200: bool = True,
+    risk_per_trade_pct: float = 0.5,
+    max_weight_pct: float = 20.0,
+) -> dict:
+    """마크 미너비니 VCP 수축 파동과 매매 계획(살 자리 · 거래 · 손절 · 절반 팔기 · 나머지 · 비중 · 위쪽 매물) 계산"""
+    d = df[["Open", "High", "Low", "Close", "Volume"]].copy().dropna(subset=["Close"]).sort_index()
+    close = d["Close"].astype(float)
+    high = d["High"].astype(float)
+    low = d["Low"].astype(float)
+    vol = d["Volume"].astype(float)
+
+    d["MA50"] = close.rolling(min(50, len(d))).mean()
+    d["MA150"] = close.rolling(min(150, len(d))).mean()
+    d["MA200"] = close.rolling(min(200, len(d))).mean()
+    d["TradeVal"] = close * vol
+
+    cur_close = float(close.iloc[-1])
+    ma50 = float(d["MA50"].iloc[-1]) if pd.notna(d["MA50"].iloc[-1]) else cur_close
+    ma150 = float(d["MA150"].iloc[-1]) if pd.notna(d["MA150"].iloc[-1]) else cur_close
+    ma200 = float(d["MA200"].iloc[-1]) if pd.notna(d["MA200"].iloc[-1]) else cur_close
+
+    # 최근 75거래일에서 순차 수축(T1 -> T2 -> T3) 파동 추출
+    recent = d.tail(min(75, len(d))).copy()
+    n = len(recent)
+    contractions = []
+    seg_bounds = [(0, int(n * 0.48)), (int(n * 0.44), int(n * 0.80)), (int(n * 0.74), n)]
+    for s_i, e_i in seg_bounds:
+        seg = recent.iloc[s_i:e_i]
+        if len(seg) < 4:
+            continue
+        hi_pos = int(np.argmax(seg["High"].values))
+        sub_seg = seg.iloc[hi_pos:]
+        if len(sub_seg) < 2:
+            continue
+        lo_pos = int(np.argmin(sub_seg["Low"].values))
+        hi_val = float(seg["High"].iloc[hi_pos])
+        lo_val = float(sub_seg["Low"].iloc[lo_pos])
+        depth_pct = (1.0 - lo_val / hi_val) * 100.0 if hi_val > 0 else 0.0
+        contractions.append({
+            "hi_date": seg.index[hi_pos].strftime("%Y-%m-%d"),
+            "hi_val": hi_val,
+            "lo_date": sub_seg.index[lo_pos].strftime("%Y-%m-%d"),
+            "lo_val": lo_val,
+            "depth_pct": round(max(0.5, depth_pct), 1),
+        })
+
+    # 살 자리(Pivot): 최근 25거래일 고점
+    raw_pivot = float(high.tail(min(25, len(d))).max())
+    pivot = round_krx_tick(raw_pivot, mode="up")
+    if pivot <= 0:
+        pivot = max(1, int(round(cur_close)))
+    to_pivot_pct = (pivot / max(cur_close, 1.0) - 1.0) * 100.0
+
+    # 손절가: 마지막 수축 저점 기반 (피벗 대비 -4% ~ -8% 범위로 타이트하게 조정)
+    last_low = contractions[-1]["lo_val"] if contractions else float(low.tail(10).min())
+    stop_raw = max(last_low, pivot * 0.92)
+    stop_raw = min(stop_raw, pivot * 0.96)
+    stop_price = round_krx_tick(stop_raw, mode="down")
+    if stop_price >= pivot:
+        stop_price = round_krx_tick(pivot * 0.95, mode="down")
+    stop_pct = (stop_price / max(pivot, 1) - 1.0) * 100.0
+
+    # 절반 팔기: 손절 폭의 3배 (3R)
+    risk_won = max(pivot - stop_price, 1)
+    half_target = round_krx_tick(pivot + 3.0 * risk_won, mode="up")
+    half_target_pct = (half_target / max(pivot, 1) - 1.0) * 100.0
+
+    # 돌파 거래대금 기준: 50일 평균 거래대금의 1.5배 (억원)
+    avg_tv_eok = float(d["TradeVal"].tail(min(50, len(d))).mean()) / 1e8
+    req_tv_eok = max(1, int(round(avg_tv_eok * 1.5)))
+
+    # 계좌 비중: 손절 시 계좌의 0.5%(1R) 손실 기준
+    abs_stop = max(abs(stop_pct), 1.0)
+    weight_pct = int(min(max_weight_pct, max(2.0, round((risk_per_trade_pct / abs_stop) * 100.0))))
+
+    # 위쪽 매물 점검 (1년 = 250일, 2년 = 500일)
+    hi_1y = float(high.tail(min(250, len(d))).max())
+    hi_2y = float(high.tail(min(500, len(d))).max())
+    if pivot >= hi_1y * 0.985:
+        if len(d) > 260 and hi_2y > pivot * 1.015:
+            overhead_main = "없음"
+            overhead_sub = f"1년 안에는 없음. 더 앞에 {round_krx_tick(hi_2y):,}원 (2년 전)"
+        else:
+            overhead_main = "없음"
+            overhead_sub = "최근 1~2년 신고가 영역, 위쪽 매물 없음"
+    else:
+        overhead_main = f"{round_krx_tick(hi_1y):,}원"
+        overhead_sub = f"1년 고점까지 +{(hi_1y / max(pivot, 1) - 1.0) * 100:.1f}% 매물 존재"
+
+    # 모자란 것 및 눈 점수 계산
+    missing = []
+    ma_aligned = bool(cur_close > ma50 > ma150 > ma200)
+    if not ma_aligned:
+        missing.append("이평선 순서가 아직 안 맞음")
+    depths = [c["depth_pct"] for c in contractions]
+    is_tightening = len(depths) >= 2 and depths[-1] < depths[0] and depths[-1] <= 12.0
+    if not is_tightening:
+        missing.append("숨은 눌림이 하나 더 있음")
+
+    eye_score = 1.0
+    if not ma_aligned:
+        eye_score -= 0.1
+    if not is_tightening:
+        eye_score -= 0.15
+    if abs(to_pivot_pct) > 5.0:
+        eye_score -= 0.1
+    if overhead_main != "없음":
+        eye_score -= 0.05
+    eye_score = round(max(0.1, min(1.0, eye_score)), 1)
+
+    rule_reasons = []
+    if not kospi_above_200:
+        rule_reasons.append("코스피가 200일선 아래")
+    if missing:
+        rule_reasons.append("우리 VCP 기준에 모자람")
+
+    can_buy = len(rule_reasons) == 0
+    if can_buy:
+        rule_msg = "우리 규칙에 맞아요. 살 자리를 종가로 넘고 거래가 평소의 1.5배 이상이면 진입해요."
+    else:
+        rule_msg = f"우리 규칙으로는 안 사요. {', '.join(rule_reasons)}."
+
+    return {
+        "cur_close": int(round(cur_close)),
+        "pivot": pivot,
+        "to_pivot_pct": round(to_pivot_pct, 1),
+        "req_tv_eok": req_tv_eok,
+        "stop_price": stop_price,
+        "stop_pct": round(stop_pct, 1),
+        "half_target": half_target,
+        "half_target_pct": round(half_target_pct, 1),
+        "ma50": round_krx_tick(ma50),
+        "weight_pct": weight_pct,
+        "risk_per_trade_pct": risk_per_trade_pct,
+        "overhead_main": overhead_main,
+        "overhead_sub": overhead_sub,
+        "missing": missing,
+        "eye_score": eye_score,
+        "can_buy": can_buy,
+        "rule_msg": rule_msg,
+        "contractions": contractions,
+    }
+
+
+def build_minervini_vcp_dark_chart(df: pd.DataFrame, vcp: dict, days: int = 120) -> go.Figure:
+    """마크 미너비니 VCP 전용 다크 차트 (50일선 · 수축 지그재그 % · 절반/살 자리/손절 기준선)"""
+    view = df.tail(min(days, len(df))).copy()
+    view["MA50"] = df["Close"].astype(float).rolling(min(50, len(df))).mean().reindex(view.index)
+
+    real_dates = [d.strftime("%Y-%m-%d") for d in view.index]
+    real_set = set(real_dates)
+    # 우측 기준선 라벨 공간 확보용 투명 패딩 카테고리
+    pad_slots = [f"__pad_{k}" for k in range(24)]
+    all_x = real_dates + pad_slots
+
+    fig = make_subplots(
+        rows=2,
+        cols=1,
+        shared_xaxes=True,
+        vertical_spacing=0.03,
+        row_heights=[0.78, 0.22],
+    )
+
+    # OHLC 바 (다크 테마 빨강/파랑)
+    fig.add_trace(
+        go.Ohlc(
+            x=real_dates,
+            open=view["Open"],
+            high=view["High"],
+            low=view["Low"],
+            close=view["Close"],
+            increasing_line_color="#e05a47",
+            decreasing_line_color="#4b83d8",
+            line=dict(width=1.4),
+            name="주가",
+            showlegend=False,
+        ),
+        row=1,
+        col=1,
+    )
+
+    # 우측 패딩 영역 축 확장용 투명 트레이스
+    fig.add_trace(
+        go.Scatter(
+            x=[pad_slots[-1]],
+            y=[vcp["pivot"]],
+            mode="markers",
+            marker=dict(opacity=0),
+            hoverinfo="skip",
+            showlegend=False,
+        ),
+        row=1,
+        col=1,
+    )
+
+    # 50일 이동평균선 (보라색)
+    fig.add_trace(
+        go.Scatter(
+            x=real_dates,
+            y=view["MA50"],
+            mode="lines",
+            line=dict(color="#b36ae2", width=1.8),
+            name="50일선",
+            showlegend=False,
+        ),
+        row=1,
+        col=1,
+    )
+
+    # VCP 수축 지그재그 흰색 점선 & 깊이(%) 라벨
+    ctrs = [c for c in vcp.get("contractions", []) if c["hi_date"] in real_set and c["lo_date"] in real_set]
+    if ctrs:
+        zx, zy = [], []
+        for idx_c, c in enumerate(ctrs):
+            zx.extend([c["hi_date"], c["lo_date"]])
+            zy.extend([c["hi_val"], c["lo_val"]])
+            if idx_c < len(ctrs) - 1:
+                zx.append(ctrs[idx_c + 1]["hi_date"])
+                zy.append(ctrs[idx_c + 1]["hi_val"])
+            fig.add_annotation(
+                x=c["lo_date"],
+                y=c["lo_val"],
+                text=f"<b>{int(round(c['depth_pct']))}%</b>",
+                showarrow=False,
+                yshift=-14,
+                font=dict(size=11, color="#f8fafc", family="sans-serif"),
+                row=1,
+                col=1,
+            )
+        fig.add_trace(
+            go.Scatter(
+                x=zx,
+                y=zy,
+                mode="lines",
+                line=dict(color="rgba(255,255,255,0.88)", width=1.35, dash="dash"),
+                hoverinfo="skip",
+                showlegend=False,
+            ),
+            row=1,
+            col=1,
+        )
+
+    # 우측 수평 점선: 절반 팔기(흰색) · 살 자리(빨강) · 손절(파랑)
+    if len(real_dates) >= 10:
+        line_start = real_dates[max(0, len(real_dates) - 38)]
+        line_end = pad_slots[3]
+        lbl_x = pad_slots[4]
+
+        for y_val, color, label in (
+            (vcp["half_target"], "#e2e8f0", f"<b>절반 {vcp['half_target']:,}</b>"),
+            (vcp["pivot"], "#ef4444", f"<b>살 자리 {vcp['pivot']:,}</b>"),
+            (vcp["stop_price"], "#60a5fa", f"<b>손절 {vcp['stop_price']:,}</b>"),
+        ):
+            fig.add_shape(
+                type="line",
+                x0=line_start,
+                x1=line_end,
+                y0=y_val,
+                y1=y_val,
+                line=dict(color=color, width=1.35, dash="dot"),
+                row=1,
+                col=1,
+            )
+            fig.add_annotation(
+                x=lbl_x,
+                y=y_val,
+                text=label,
+                xanchor="left",
+                yanchor="middle",
+                showarrow=False,
+                font=dict(size=11.5, color=color, family="sans-serif"),
+                row=1,
+                col=1,
+            )
+
+    # 거래량 바
+    bar_colors = [
+        "#e05a47" if float(c) >= float(o) else "#4b83d8"
+        for o, c in zip(view["Open"], view["Close"])
+    ]
+    fig.add_trace(
+        go.Bar(
+            x=real_dates,
+            y=view["Volume"],
+            marker_color=bar_colors,
+            opacity=0.88,
+            name="거래량",
+            showlegend=False,
+        ),
+        row=2,
+        col=1,
+    )
+
+    y_min = min(float(view["Low"].min()), vcp["stop_price"]) * 0.93
+    y_max = max(float(view["High"].max()), vcp["half_target"]) * 1.05
+
+    fig.update_layout(
+        height=370,
+        margin=dict(l=8, r=58, t=10, b=10),
+        paper_bgcolor="#131518",
+        plot_bgcolor="#131518",
+        xaxis_rangeslider_visible=False,
+        font=dict(color="#94a3b8"),
+        hovermode="x unified",
+    )
+    fig.update_xaxes(
+        type="category",
+        categoryorder="array",
+        categoryarray=all_x,
+        showticklabels=False,
+        showgrid=False,
+    )
+    fig.update_yaxes(
+        range=[y_min, y_max],
+        side="right",
+        gridcolor="rgba(255,255,255,0.06)",
+        tickformat=",",
+        row=1,
+        col=1,
+    )
+    fig.update_yaxes(showticklabels=False, showgrid=False, row=2, col=1)
+    return fig
+
+
+def render_minervini_vcp_card(
+    name: str,
+    code: str,
+    df: pd.DataFrame,
+    kospi_above_200: bool = True,
+    badge_text: str = "오늘 새로",
+    chart_key: str = "",
+) -> None:
+    """마크 미너비니 스크리너 전용 다크 VCP 분석 카드(차트 + 매매 규칙표) 렌더링"""
+    vcp = analyze_vcp_setup(df, kospi_above_200=kospi_above_200)
+    missing_txt = ", ".join(vcp["missing"]) if vcp["missing"] else "충족"
+    missing_color = "#e09f3e" if vcp["missing"] else "#4ade80"
+    border_color = "#4ade80" if vcp["can_buy"] else "#e09f3e"
+    sign = "+" if vcp["to_pivot_pct"] >= 0 else ""
+
+    header_html = (
+        f'<div class="vcp-dark-head">'
+        f'<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">'
+        f'<div>'
+        f'<div style="font-size:1.25rem;font-weight:800;letter-spacing:-0.3px;color:#ffffff;">{name} '
+        f'<span style="font-size:0.86rem;font-weight:600;color:#94a3b8;">({code})</span></div>'
+        f'<div style="font-size:0.92rem;color:#e2e8f0;margin-top:4px;">'
+        f'지금 <strong>{vcp["cur_close"]:,}원</strong>, 살 자리 <strong>{vcp["pivot"]:,}원</strong>까지 {sign}{vcp["to_pivot_pct"]:.1f}%</div>'
+        f'<div style="font-size:0.86rem;color:{missing_color};margin-top:4px;font-weight:600;">'
+        f'모자란 것: {missing_txt}</div>'
+        f'</div>'
+        f'<div style="font-size:0.86rem;color:#cbd5e1;font-weight:600;">'
+        f'{badge_text}, 눈 점수 {vcp["eye_score"]:.1f}</div>'
+        f'</div>'
+        f'</div>'
+    )
+    st.markdown(header_html, unsafe_allow_html=True)
+
+    c_left, c_right = st.columns([1.35, 1.0], gap="small")
+    with c_left:
+        fig = build_minervini_vcp_dark_chart(df, vcp)
+        render_chart(fig, key=chart_key or f"vcp_dark_{code}")
+
+    with c_right:
+        panel_html = (
+            f'<div class="vcp-dark-panel">'
+            f'<div style="border-left:3px solid {border_color};padding-left:12px;margin-bottom:14px;line-height:1.5;font-weight:700;color:#f8fafc;">'
+            f'{vcp["rule_msg"]}</div>'
+            f'<table style="width:100%;border-collapse:collapse;">'
+            f'<tr style="border-bottom:1px solid #26292e;">'
+            f'<td style="padding:7px 0;color:#94a3b8;width:27%;">살 자리</td>'
+            f'<td style="padding:7px 0;color:#ef4444;font-weight:800;width:32%;">{vcp["pivot"]:,}원</td>'
+            f'<td style="padding:7px 0;color:#cbd5e1;">종가로 넘은 날에만</td></tr>'
+            f'<tr style="border-bottom:1px solid #26292e;">'
+            f'<td style="padding:7px 0;color:#94a3b8;">거래</td>'
+            f'<td style="padding:7px 0;font-weight:700;color:#f8fafc;">{vcp["req_tv_eok"]:,}억원 이상</td>'
+            f'<td style="padding:7px 0;color:#cbd5e1;">평소의 1.5배</td></tr>'
+            f'<tr style="border-bottom:1px solid #26292e;">'
+            f'<td style="padding:7px 0;color:#94a3b8;">손절</td>'
+            f'<td style="padding:7px 0;color:#60a5fa;font-weight:800;">{vcp["stop_price"]:,}원</td>'
+            f'<td style="padding:7px 0;color:#cbd5e1;">{vcp["stop_pct"]:.1f}%, 장중에 닿으면</td></tr>'
+            f'<tr style="border-bottom:1px solid #26292e;">'
+            f'<td style="padding:7px 0;color:#94a3b8;">절반 팔기</td>'
+            f'<td style="padding:7px 0;font-weight:700;color:#f8fafc;">{vcp["half_target"]:,}원</td>'
+            f'<td style="padding:7px 0;color:#cbd5e1;">+{vcp["half_target_pct"]:.1f}%, 손절 폭의 3배(3R)</td></tr>'
+            f'<tr style="border-bottom:1px solid #26292e;">'
+            f'<td style="padding:7px 0;color:#94a3b8;">나머지</td>'
+            f'<td style="padding:7px 0;font-weight:700;color:#f8fafc;">50일선</td>'
+            f'<td style="padding:7px 0;color:#cbd5e1;">지금 {vcp["ma50"]:,}원, 종가가 아래면</td></tr>'
+            f'<tr style="border-bottom:1px solid #26292e;">'
+            f'<td style="padding:7px 0;color:#94a3b8;">비중</td>'
+            f'<td style="padding:7px 0;font-weight:700;color:#f8fafc;">계좌의 {vcp["weight_pct"]}%</td>'
+            f'<td style="padding:7px 0;color:#cbd5e1;">손절하면 계좌의 {vcp["risk_per_trade_pct"]}%를 잃음(1R)</td></tr>'
+            f'<tr>'
+            f'<td style="padding:7px 0;color:#94a3b8;vertical-align:top;">위쪽 매물</td>'
+            f'<td style="padding:7px 0;font-weight:700;color:#f8fafc;vertical-align:top;">{vcp["overhead_main"]}</td>'
+            f'<td style="padding:7px 0;color:#cbd5e1;">{vcp["overhead_sub"]}</td></tr>'
+            f'</table>'
+            f'</div>'
+        )
+        st.markdown(panel_html, unsafe_allow_html=True)
+
+    st.markdown('<div style="height:10px;"></div>', unsafe_allow_html=True)
+
+
+def analyze_cup_with_handle(df: pd.DataFrame) -> dict:
+    """윌리엄 오닐 컵위드핸들(Cup with Handle) 살 자리(Pivot) · 매수 구간 · 손절가 자동 분석"""
+    empty = {
+        "detected": False,
+        "pivot": 0,
+        "buy_zone_max": 0,
+        "stop_price": 0,
+        "target_price": 0,
+        "to_pivot_pct": 0.0,
+        "cup_depth_pct": 0.0,
+        "handle_depth_pct": 0.0,
+        "req_tv_eok": 0,
+        "entry_status": "-",
+        "handle_start": "",
+        "handle_end": "",
+    }
+    if df is None or len(df) < 40:
+        return empty
+
+    recent = df.tail(min(130, len(df))).copy()
+    handle_len = 15 if len(recent) >= 60 else 10
+    cup_part = recent.iloc[:-handle_len]
+    handle_part = recent.iloc[-handle_len:]
+    if len(cup_part) < 20 or len(handle_part) < 5:
+        return empty
+
+    left_half = cup_part.iloc[: max(10, int(len(cup_part) * 0.58))]
+    left_lip_pos = int(np.argmax(left_half["High"].values))
+    left_lip_high = float(left_half["High"].iloc[left_lip_pos])
+
+    after_lip = cup_part.iloc[left_lip_pos + 2 :]
+    if len(after_lip) < 8:
+        after_lip = cup_part
+    cup_bottom = float(after_lip["Low"].min())
+    cup_depth_pct = (1.0 - cup_bottom / max(left_lip_high, 1.0)) * 100.0
+
+    handle_high = float(handle_part["High"].max())
+    handle_low = float(handle_part["Low"].min())
+    handle_depth_pct = (1.0 - handle_low / max(handle_high, 1.0)) * 100.0
+    cup_mid = (left_lip_high + cup_bottom) / 2.0
+
+    # 윌리엄 오닐 피벗(살 자리) = 핸들 고점 + 1호가, 매수 가능 구간 = 피벗 ~ +5%, 손절 = -7%, 1차 목표 = +20%
+    pivot = round_krx_tick(handle_high * 1.001, mode="up")
+    if pivot <= 0:
+        return empty
+    buy_zone_max = round_krx_tick(pivot * 1.05, mode="down")
+    stop_price = round_krx_tick(pivot * 0.93, mode="down")
+    target_price = round_krx_tick(pivot * 1.20, mode="up")
+
+    cur_close = float(recent["Close"].iloc[-1])
+    to_pivot_pct = (pivot / max(cur_close, 1.0) - 1.0) * 100.0
+
+    # 오닐 돌파 거래대금 기준: 50일 평균 대비 +40% (1.4배)
+    tv_s = df["Close"].astype(float) * df["Volume"].astype(float)
+    avg_tv_eok = float(tv_s.tail(min(50, len(df))).mean()) / 1e8
+    req_tv_eok = max(1, int(round(avg_tv_eok * 1.4)))
+
+    if pivot <= cur_close <= buy_zone_max:
+        entry_status = "🟢 매수 가능 (+5% 이내)"
+    elif cur_close > buy_zone_max:
+        entry_status = "🟠 추격 금지 (+5% 초과)"
+    elif to_pivot_pct <= 5.0:
+        entry_status = "🟡 돌파 임박 (5% 이내)"
+    else:
+        entry_status = "⚪ 핸들 형성 중"
+
+    is_valid_cwh = bool(
+        10.0 <= cup_depth_pct <= 38.0
+        and handle_depth_pct <= 15.0
+        and handle_low >= cup_mid
+        and handle_high >= left_lip_high * 0.85
+    )
+
+    return {
+        "detected": is_valid_cwh,
+        "pivot": pivot,
+        "buy_zone_max": buy_zone_max,
+        "stop_price": stop_price,
+        "target_price": target_price,
+        "to_pivot_pct": round(to_pivot_pct, 1),
+        "cup_depth_pct": round(max(0.0, cup_depth_pct), 1),
+        "handle_depth_pct": round(max(0.0, handle_depth_pct), 1),
+        "req_tv_eok": req_tv_eok,
+        "entry_status": entry_status,
+        "handle_start": handle_part.index[0].strftime("%Y-%m-%d"),
+        "handle_end": handle_part.index[-1].strftime("%Y-%m-%d"),
+    }
+
+
+def add_oneil_cwh_overlay(fig: go.Figure, cwh: dict, x_labels: list[str]) -> go.Figure:
+    """윌리엄 오닐 종목 캔들 차트에 핸들 구간 · 살 자리(Pivot) · 매수 구간(+5%) · 손절(-7%)을 표시합니다."""
+    if not cwh or cwh.get("pivot", 0) <= 0 or not x_labels:
+        return fig
+
+    x_set = set(x_labels)
+    h_start = cwh.get("handle_start", "")
+    h_end = cwh.get("handle_end", "")
+    if h_start in x_set and h_end in x_set:
+        fig.add_vrect(
+            x0=h_start,
+            x1=h_end,
+            fillcolor="rgba(250, 204, 21, 0.14)",
+            line_width=0,
+            annotation_text=f"핸들 (-{cwh['handle_depth_pct']:.1f}%)",
+            annotation_position="top left",
+            annotation_font=dict(size=10, color="#a16207"),
+            row=1,
+            col=1,
+        )
+
+    # 매수 가능 구간 (살 자리 ~ +5%) 초록 음영
+    fig.add_hrect(
+        y0=cwh["pivot"],
+        y1=cwh["buy_zone_max"],
+        fillcolor="rgba(22, 163, 74, 0.11)",
+        line_width=0,
+        row=1,
+        col=1,
+    )
+
+    # 살 자리(Pivot) 빨간 점선
+    fig.add_hline(
+        y=cwh["pivot"],
+        line_dash="dash",
+        line_color="#dc2626",
+        line_width=1.5,
+        annotation_text=f"🎯 살 자리 {cwh['pivot']:,}원 (매수가능 ~{cwh['buy_zone_max']:,}원)",
+        annotation_position="top right",
+        annotation_font=dict(size=10.5, color="#dc2626"),
+        row=1,
+        col=1,
+    )
+
+    # 손절(-7%) 파란 점선
+    fig.add_hline(
+        y=cwh["stop_price"],
+        line_dash="dot",
+        line_color="#2563eb",
+        line_width=1.2,
+        annotation_text=f"손절 -7% ({cwh['stop_price']:,}원)",
+        annotation_position="bottom right",
+        annotation_font=dict(size=10, color="#2563eb"),
+        row=1,
+        col=1,
+    )
+    return fig
+
+
+def render_oneil_cwh_banner(name: str, code: str, cur_price: int, cwh: dict) -> None:
+    """윌리엄 오닐 컵위드핸들 살 자리 요약 배너 출력"""
+    if not cwh or cwh.get("pivot", 0) <= 0:
+        return
+    sign = "+" if cwh["to_pivot_pct"] >= 0 else ""
+    pat_badge = "정석 컵위드핸들 충족" if cwh.get("detected") else "컵/핸들 형성 진행 중"
+    banner_html = (
+        f'<div class="cwh-banner">'
+        f'<strong>🎯 {name} ({code}) 컵위드핸들 살 자리 분석</strong> &nbsp;·&nbsp; '
+        f'<span style="color:#475569;font-weight:700;">{pat_badge}</span> &nbsp;·&nbsp; '
+        f'<strong>{cwh["entry_status"]}</strong><br/>'
+        f'지금 <strong>{cur_price:,}원</strong> &nbsp;|&nbsp; '
+        f'살 자리(Pivot) <strong style="color:#dc2626;">{cwh["pivot"]:,}원</strong> ({sign}{cwh["to_pivot_pct"]:.1f}%) &nbsp;|&nbsp; '
+        f'매수 가능 구간(~+5%) <strong>{cwh["pivot"]:,} ~ {cwh["buy_zone_max"]:,}원</strong> &nbsp;|&nbsp; '
+        f'손절(-7%) <strong style="color:#2563eb;">{cwh["stop_price"]:,}원</strong> &nbsp;|&nbsp; '
+        f'1차 목표(+20%) <strong>{cwh["target_price"]:,}원</strong><br/>'
+        f'<span style="color:#64748b;font-size:0.84rem;">'
+        f'돌파 거래대금 기준: <strong>{cwh["req_tv_eok"]:,}억원 이상</strong> (50일 평균 1.4배) &nbsp;·&nbsp; '
+        f'컵 깊이 -{cwh["cup_depth_pct"]:.1f}% &nbsp;·&nbsp; 핸들 깊이 -{cwh["handle_depth_pct"]:.1f}%</span>'
+        f'</div>'
+    )
+    st.markdown(banner_html, unsafe_allow_html=True)
+
+
 def build_stock_candle_chart(
     df: pd.DataFrame,
     title: str,
@@ -2573,8 +3262,9 @@ def build_stock_candle_chart(
     buy_date: str = "-",
     buy_price: int = 0,
     height: int = 420,
+    cwh_info: dict | None = None,
 ) -> go.Figure:
-    """종목 캔들 + 거래량 + 이동평균선 (+ 매수2국면 매수위치 마커) 차트"""
+    """종목 캔들 + 거래량 + 이동평균선 (+ 매수2국면 매수위치 마커 / 윌리엄 오닐 살 자리) 차트"""
     sub = df.tail(120).copy()
     sub["MA5"] = df["Close"].rolling(5).mean().reindex(sub.index)
     sub["MA14"] = df["Close"].rolling(14).mean().reindex(sub.index)
@@ -2656,6 +3346,10 @@ def build_stock_candle_chart(
             row=1,
             col=1,
         )
+
+    # 윌리엄 오닐 컵위드핸들 살 자리 오버레이
+    if strategy == "윌리엄 오닐 (컵 위드 핸들)" and cwh_info:
+        add_oneil_cwh_overlay(fig, cwh_info, x_labels)
 
     vol_colors = [
         "#fca5a5" if float(sub["Close"].iloc[i]) >= float(sub["Open"].iloc[i]) else "#93c5fd"
@@ -3798,7 +4492,7 @@ if st.session_state["view"] == "시장 상황":
 
 
 # -----------------------------------------------------------------------------
-# 15. VIEW 2: 스크리너 (3대 전략 먼저 + 맨 아래 매수2국면 비밀번호 보호)
+# 15. VIEW 2: 스크리너 (3대 전략 + VCP 다크 카드 + 오닐 살 자리 + 매수2국면 보호)
 # -----------------------------------------------------------------------------
 elif st.session_state["view"] == "스크리너":
     st.markdown("#### 🔍 400종목 패턴 스크리너")
@@ -3881,7 +4575,62 @@ elif st.session_state["view"] == "스크리너":
         if scored.empty:
             st.info("조건을 충족하는 종목이 없습니다. 슬라이더 잠금을 해제하고 조건을 완화해 보세요.")
         else:
-            if strat == "매수2국면":
+            kospi_above_200 = is_index_above_ma200(kospi_df)
+            cwh_map: dict[str, dict] = {}
+            vcp_map: dict[str, dict] = {}
+
+            if strat == "윌리엄 오닐 (컵 위드 핸들)":
+                pivots, to_pivs, stops, targets, statuses = [], [], [], [], []
+                for _, r in scored.iterrows():
+                    code_s = str(r["코드"])
+                    df_s = hist_map.get(code_s)
+                    cwh = analyze_cup_with_handle(df_s) if df_s is not None else {}
+                    cwh_map[code_s] = cwh
+                    pivots.append(cwh.get("pivot", 0))
+                    to_pivs.append(cwh.get("to_pivot_pct", 0.0))
+                    stops.append(cwh.get("stop_price", 0))
+                    targets.append(cwh.get("target_price", 0))
+                    statuses.append(cwh.get("entry_status", "-"))
+                scored["살 자리"] = pivots
+                scored["살 자리까지(%)"] = to_pivs
+                scored["손절(-7%)"] = stops
+                scored["목표(+20%)"] = targets
+                scored["진입상태"] = statuses
+                disp_cols = [
+                    "코드", "종목명", "시장", "현재가", "등락률(%)",
+                    "살 자리", "살 자리까지(%)", "손절(-7%)", "목표(+20%)", "진입상태",
+                    "매칭률(%)", "RS", "20일거래대금(억)",
+                ]
+            elif strat == "마크 미너비니 (트렌드 템플릿 & VCP)":
+                pivots, to_pivs, stops, halfs, eyes = [], [], [], [], []
+                for _, r in scored.iterrows():
+                    code_s = str(r["코드"])
+                    df_s = hist_map.get(code_s)
+                    if df_s is not None and len(df_s) >= 20:
+                        vcp = analyze_vcp_setup(df_s, kospi_above_200=kospi_above_200)
+                        vcp_map[code_s] = vcp
+                        pivots.append(vcp["pivot"])
+                        to_pivs.append(vcp["to_pivot_pct"])
+                        stops.append(vcp["stop_price"])
+                        halfs.append(vcp["half_target"])
+                        eyes.append(vcp["eye_score"])
+                    else:
+                        pivots.append(0)
+                        to_pivs.append(0.0)
+                        stops.append(0)
+                        halfs.append(0)
+                        eyes.append(0.0)
+                scored["살 자리"] = pivots
+                scored["살 자리까지(%)"] = to_pivs
+                scored["손절가"] = stops
+                scored["절반 팔기(3R)"] = halfs
+                scored["눈 점수"] = eyes
+                disp_cols = [
+                    "코드", "종목명", "시장", "현재가", "등락률(%)",
+                    "살 자리", "살 자리까지(%)", "손절가", "절반 팔기(3R)",
+                    "눈 점수", "매칭률(%)", "RS", "20일거래대금(억)",
+                ]
+            elif strat == "매수2국면":
                 disp_cols = [
                     "코드", "종목명", "시장", "시총(조)", "현재가", "등락률(%)",
                     "매칭률(%)", "매수2국면유형", "매수발생일", "매수가격", "RS", "20일거래대금(억)",
@@ -3891,6 +4640,7 @@ elif st.session_state["view"] == "스크리너":
                     "코드", "종목명", "시장", "시총(조)", "현재가", "등락률(%)",
                     "매칭률(%)", "RS", "고점대비(%)", "수축폭(%)", "20일거래대금(억)",
                 ]
+
             valid_disp_cols = [c for c in disp_cols if c in scored.columns]
             st.dataframe(scored[valid_disp_cols], use_container_width=True, hide_index=True)
 
@@ -3906,39 +4656,90 @@ elif st.session_state["view"] == "스크리너":
                 pick_list = [f"{r['종목명']} ({r['코드']})" for _, r in scored.iterrows()]
                 sel_idx = st.selectbox("종목 선택", range(len(pick_list)), format_func=lambda i: pick_list[i], key="scr_one_pick")
                 row = scored.iloc[sel_idx]
-                df_c = hist_map.get(str(row["코드"]))
+                code_s = str(row["코드"])
+                df_c = hist_map.get(code_s)
                 if df_c is not None:
-                    price_txt = f"{int(row['현재가']):,}원 ({row['등락률(%)']:+.2f}%)"
-                    t_extra = f" · {row['매수2국면유형']} ({row['매수발생일']} / 매수가 {int(row['매수가격']):,}원)" if strat == "매수2국면" else ""
-                    fig = build_stock_candle_chart(
-                        df_c,
-                        title=f"{row['종목명']} ({row['코드']}) | 현재가 {price_txt} | 일치율 {row['매칭률(%)']}% | RS {row['RS']}{t_extra}",
-                        strategy=strat,
-                        buy_date=str(row.get("매수발생일", "-")),
-                        buy_price=int(row.get("매수가격", 0) or 0),
-                        height=460,
-                    )
-                    render_chart(fig, key=f"scr_single_{row['코드']}")
-            else:
-                limit_n = 6 if "6개" in view_mode else (12 if "12개" in view_mode else 30)
-                sub_rows = scored.head(limit_n)
-                cols_2 = st.columns(2)
-                for i, (_, row) in enumerate(sub_rows.iterrows()):
-                    df_c = hist_map.get(str(row["코드"]))
-                    if df_c is None:
-                        continue
-                    price_txt = f"{int(row['현재가']):,}원({row['등락률(%)']:+.1f}%)"
-                    t_extra = f" · {row['매수2국면유형']}" if strat == "매수2국면" else ""
-                    with cols_2[i % 2]:
+                    if strat == "마크 미너비니 (트렌드 템플릿 & VCP)":
+                        render_minervini_vcp_card(
+                            name=str(row["종목명"]),
+                            code=code_s,
+                            df=df_c,
+                            kospi_above_200=kospi_above_200,
+                            badge_text=f"일치율 {row['매칭률(%)']}% · RS {row['RS']}",
+                            chart_key=f"scr_vcp_single_{code_s}",
+                        )
+                    else:
+                        price_txt = f"{int(row['현재가']):,}원 ({row['등락률(%)']:+.2f}%)"
+                        cwh_info = cwh_map.get(code_s) if strat == "윌리엄 오닐 (컵 위드 핸들)" else None
+                        if strat == "윌리엄 오닐 (컵 위드 핸들)" and cwh_info:
+                            render_oneil_cwh_banner(str(row["종목명"]), code_s, int(row["현재가"]), cwh_info)
+                            t_extra = f" | 🎯 살 자리 {cwh_info['pivot']:,}원 ({cwh_info['to_pivot_pct']:+.1f}%)"
+                        elif strat == "매수2국면":
+                            t_extra = f" · {row['매수2국면유형']} ({row['매수발생일']} / 매수가 {int(row['매수가격']):,}원)"
+                        else:
+                            t_extra = ""
+
                         fig = build_stock_candle_chart(
                             df_c,
-                            title=f"{i+1}. {row['종목명']} | 현재가 {price_txt} | 일치율 {row['매칭률(%)']}% · RS {row['RS']}{t_extra}",
+                            title=f"{row['종목명']} ({code_s}) | 현재가 {price_txt} | 일치율 {row['매칭률(%)']}% | RS {row['RS']}{t_extra}",
                             strategy=strat,
                             buy_date=str(row.get("매수발생일", "-")),
                             buy_price=int(row.get("매수가격", 0) or 0),
-                            height=340,
+                            height=460,
+                            cwh_info=cwh_info,
                         )
-                        render_chart(fig, key=f"scr_grid_{limit_n}_{row['코드']}_{i}")
+                        render_chart(fig, key=f"scr_single_{code_s}")
+            else:
+                limit_n = 6 if "6개" in view_mode else (12 if "12개" in view_mode else 30)
+                sub_rows = scored.head(limit_n)
+
+                if strat == "마크 미너비니 (트렌드 템플릿 & VCP)":
+                    # 다크 VCP 카드(좌 차트 + 우 매매규칙표)를 1열 풀폭으로 깔끔하게 출력
+                    for i, (_, row) in enumerate(sub_rows.iterrows()):
+                        code_s = str(row["코드"])
+                        df_c = hist_map.get(code_s)
+                        if df_c is None:
+                            continue
+                        render_minervini_vcp_card(
+                            name=f"{i+1}. {row['종목명']}",
+                            code=code_s,
+                            df=df_c,
+                            kospi_above_200=kospi_above_200,
+                            badge_text=f"일치율 {row['매칭률(%)']}% · RS {row['RS']}",
+                            chart_key=f"scr_vcp_grid_{limit_n}_{code_s}_{i}",
+                        )
+                else:
+                    cols_2 = st.columns(2)
+                    for i, (_, row) in enumerate(sub_rows.iterrows()):
+                        code_s = str(row["코드"])
+                        df_c = hist_map.get(code_s)
+                        if df_c is None:
+                            continue
+                        price_txt = f"{int(row['현재가']):,}원({row['등락률(%)']:+.1f}%)"
+                        cwh_info = cwh_map.get(code_s) if strat == "윌리엄 오닐 (컵 위드 핸들)" else None
+                        if strat == "윌리엄 오닐 (컵 위드 핸들)" and cwh_info and cwh_info.get("pivot", 0) > 0:
+                            t_extra = f" | 살 자리 {cwh_info['pivot']:,}원({cwh_info['to_pivot_pct']:+.1f}%)"
+                        elif strat == "매수2국면":
+                            t_extra = f" · {row['매수2국면유형']}"
+                        else:
+                            t_extra = ""
+
+                        with cols_2[i % 2]:
+                            fig = build_stock_candle_chart(
+                                df_c,
+                                title=f"{i+1}. {row['종목명']} | 현재가 {price_txt} | 일치율 {row['매칭률(%)']}% · RS {row['RS']}{t_extra}",
+                                strategy=strat,
+                                buy_date=str(row.get("매수발생일", "-")),
+                                buy_price=int(row.get("매수가격", 0) or 0),
+                                height=350,
+                                cwh_info=cwh_info,
+                            )
+                            render_chart(fig, key=f"scr_grid_{limit_n}_{code_s}_{i}")
+                            if strat == "윌리엄 오닐 (컵 위드 핸들)" and cwh_info and cwh_info.get("pivot", 0) > 0:
+                                st.caption(
+                                    f"🎯 살 자리 **{cwh_info['pivot']:,}원** (매수가능 ~{cwh_info['buy_zone_max']:,}원) · "
+                                    f"손절 **{cwh_info['stop_price']:,}원**(-7%) · {cwh_info['entry_status']}"
+                                )
 
 
 # -----------------------------------------------------------------------------
